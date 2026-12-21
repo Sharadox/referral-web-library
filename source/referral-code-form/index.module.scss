@@ -1,0 +1,27 @@
+@use "style/referral" as *;
+
+.form {
+  @include column(16px);
+}
+.group {
+  @include column(8px);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  legend {
+    padding: 0 0 4px;
+    color: $soft;
+    font-size: $label-size;
+  }
+}
+.row {
+  @include row;
+}
+.error {
+  margin: 0;
+  color: var(--interface-danger, #b42318);
+  font-size: $label-size;
+}
+.buttons {
+  @include row(flex-end);
+}

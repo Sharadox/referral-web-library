@@ -1,0 +1,58 @@
+// The referral screens' look: the interface's custom properties (`InterfaceTheme`), with the same plain defaults, so an
+// application dresses these screens with the rest of its interface pieces.
+
+$text: var(--interface-text, #111111);
+$soft: var(--interface-text-soft, #5e5e5e);
+$line: var(--interface-line, #e5e5e5);
+$label-size: var(--interface-label-size, 12px);
+
+// A column of boxes, full width, starting at the left.
+@mixin column($gap: 12px) {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: $gap;
+  width: 100%;
+  text-align: start;
+}
+
+// A row of buttons or badges that wraps.
+@mixin row($justify: flex-start) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: $justify;
+  gap: 8px;
+}
+
+// Labels and their values, two columns.
+@mixin details {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 8px 16px;
+  width: 100%;
+  margin: 0;
+  > div {
+    display: contents;
+  }
+  dt {
+    color: $soft;
+    font-size: $label-size;
+  }
+  dd {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    color: $text;
+    overflow-wrap: anywhere;
+  }
+}
+
+// A list with no marks.
+@mixin plain-list($gap: 16px) {
+  @include column($gap);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
