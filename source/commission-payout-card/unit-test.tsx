@@ -1,0 +1,105 @@
+// @vitest-environment happy-dom
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, expect, test, vi } from "vitest";
+import { ToastProvider } from "@sharadox/interface-web-library/toast";
+import { createMoney } from "@sharadox/money-web-library/money";
+import { CommissionPayoutCard } from "@sharadox/referral-web-library/commission-payout-card";
+import type { CommissionPayoutCardProperties } from "@sharadox/referral-web-library/commission-payout-card/type";
+import type { CommissionPayout } from "@sharadox/referral-web-library/referral/type";
+
+afterEach(cleanup);
+
+const euros = (cents: number) => createMoney(cents, "EUR");
+const payout: CommissionPayout = {
+  id: "o1",
+  referrerPartyId: "p1",
+  amount: euros(3919),
+  kind: { type: "cash", withholding: euros(901), net: euros(3018) },
+  document: null,
+  state: "unpaid",
+  commissionIds: ["m1", "m2"],
+  createdAt: new Date("2027-01-05T10:00:00Z"),
+  paidAt: null,
+};
+const card = (properties: Partial<CommissionPayoutCardProperties>) => (
+  <ToastProvider label="Communications" dismissLabel="Dismiss">
+    <CommissionPayoutCard locale="en" payout={payout} {...properties} />
+  </ToastProvider>
+);
+const dialog = () => screen.getAllByRole("dialog", { name: "Set Document" })[0]!;
+
+test("shows cash with what is withheld and paid out; Mark Paid waits for the document", () => {
+  render(card({ referrerName: "Ana", onPay: vi.fn(), onDocumentSet: vi.fn(), onDelete: vi.fn() }));
+  for (const text of ["Unpaid", "Cash", "€39.19", "€9.01", "€30.18", "Ana", "No Document Yet"]) {
+    expect(screen.getByText(text)).toBeTruthy();
+  }
+  expect((screen.getByRole("button", { name: "Mark Paid" }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+test("Set Document takes the number and the uploaded file, shown at once", async () => {
+  const onDocumentSet = vi.fn(async () => null);
+  render(
+    card({
+      onDocumentSet,
+      onPay: vi.fn(async () => null),
+      renderDocumentUpload: (uploaded) => (
+        <button type="button" onClick={() => uploaded("f1")}>
+          Upload
+        </button>
+      ),
+    }),
+  );
+  fireEvent.click(screen.getAllByRole("button", { name: "Set Document" })[0]!);
+  const save = () => dialog().querySelector("button[type=submit]") as HTMLButtonElement;
+  expect(save().disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Upload" }));
+  expect(screen.getByText("File ready.")).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Document Number"), { target: { value: " FR 12 " } });
+  await act(async () => fireEvent.submit(dialog().querySelector("form")!));
+  expect(onDocumentSet).toHaveBeenCalledWith({ documentNumber: "FR 12", fileId: "f1" });
+  expect(screen.getByText("FR 12")).toBeTruthy();
+  expect(screen.getByText("Document saved.")).toBeTruthy();
+});
+
+test("with a document, Mark Paid pays at once, then the payout has no actions", async () => {
+  const onPay = vi.fn(async () => null);
+  const withDocument = { ...payout, document: { documentNumber: "FR 1", fileId: "f1" } };
+  render(card({ payout: withDocument, onPay, documentAddress: "/file/f1.pdf", locale: "pt" }));
+  expect(screen.getByRole("link", { name: "Abrir Documento" }).getAttribute("href")).toBe("/file/f1.pdf");
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Marcar como Pago" })));
+  expect(onPay).toHaveBeenCalled();
+  expect(screen.getByText("Paga")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Marcar como Pago" })).toBeNull();
+});
+
+test("credit is paid without a document; a refused pay goes back; Delete and Cancel", async () => {
+  const onPay = vi.fn(async () => ({ reason: "payout-paid" }));
+  const onDelete = vi.fn(async () => null);
+  render(
+    card({ payout: { ...payout, kind: { type: "credit" } }, onPay, onDelete, onDocumentSet: vi.fn(), title: "Ana's" }),
+  );
+  expect(screen.getByRole("heading", { name: "Ana's" })).toBeTruthy();
+  expect(screen.queryByText("Withheld")).toBeNull();
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Mark Paid" })));
+  expect(screen.getByText("That payout is paid already.")).toBeTruthy();
+  expect(screen.getByText("Unpaid")).toBeTruthy();
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Delete Payout" })));
+  expect(onDelete).toHaveBeenCalled();
+  fireEvent.click(screen.getAllByRole("button", { name: "Set Document" })[0]!);
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+});
+
+test("a document already set can be renumbered without a new file", async () => {
+  const onDocumentSet = vi.fn(async () => null);
+  render(card({ payout: { ...payout, document: { documentNumber: "FR 1", fileId: "f1" } }, onDocumentSet }));
+  fireEvent.click(screen.getAllByRole("button", { name: "Set Document" })[0]!);
+  fireEvent.change(screen.getByLabelText("Document Number"), { target: { value: "FR 2" } });
+  await act(async () => fireEvent.submit(dialog().querySelector("form")!));
+  expect(onDocumentSet).toHaveBeenCalledWith({ documentNumber: "FR 2", fileId: "f1" });
+});
+
+test("for the referrer, no actions at all", () => {
+  render(card({}));
+  expect(screen.queryByRole("button", { name: "Mark Paid" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Set Document" })).toBeNull();
+});

@@ -1,0 +1,18 @@
+@use "style/referral" as *;
+
+.code {
+  @include column;
+  &[aria-busy="true"] {
+    opacity: 0.8;
+  }
+}
+.details {
+  @include details;
+}
+.actions {
+  @include row;
+}
+.link {
+  font-family: var(--interface-font-mono, ui-monospace, monospace);
+  font-size: $label-size;
+}

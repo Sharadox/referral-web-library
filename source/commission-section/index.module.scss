@@ -1,0 +1,8 @@
+@use "style/referral" as *;
+
+.list {
+  @include plain-list;
+}
+.payout {
+  @include row(flex-end);
+}
