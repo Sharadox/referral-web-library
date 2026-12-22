@@ -2,6 +2,10 @@
 
 What changed in each version of `@sharadox/referral-web-library`, newest first.
 
+## 0.1.4
+
+interface-web-library 0.5.3: one copy.
+
 ## 0.1.3
 
 Commissions adjusted after a refund: `adjustCommission` and the `commission-adjust` operation recompute a pending or earned commission on a lower base until it is in a payout (migration `0002-commission-adjust` lets an earned commission's amount change until then); `recomputeCommission` is the shared step `updateCommission` uses too.
