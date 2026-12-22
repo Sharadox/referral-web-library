@@ -1,10 +1,10 @@
 "use client";
 import { Suspense, use } from "react";
-import { Card } from "@sharadox/interface-web-library/card";
 import { EmptyState } from "@sharadox/interface-web-library/empty-state";
 import { SkeletonValue } from "@sharadox/interface-web-library/skeleton-value";
 import { CommissionPayoutCard } from "@sharadox/referral-web-library/commission-payout-card";
 import { REFERRAL_WORDS, say } from "@sharadox/referral-web-library/referral-words";
+import { SectionFrame } from "@sharadox/referral-web-library/section-frame";
 import styles from "./index.module.scss";
 import type { CommissionPayoutSectionProperties } from "@sharadox/referral-web-library/commission-payout-section/type";
 import type { CommissionPayout } from "@sharadox/referral-web-library/referral/type";
@@ -16,7 +16,7 @@ function SectionView(properties: Shown) {
   const { locale, payouts, payoutTitle, referrerName, documentAddress, renderDocumentUpload } = properties;
   const { onDocumentSet, onPay, onDelete } = properties;
   return (
-    <Card title={say(REFERRAL_WORDS.payout.payouts, locale)}>
+    <SectionFrame title={say(REFERRAL_WORDS.payout.payouts, locale)}>
       {payouts === undefined ? (
         <SkeletonValue width="24ch" label={say(REFERRAL_WORDS.common.loading, locale)} />
       ) : payouts.length === 0 ? (
@@ -45,7 +45,7 @@ function SectionView(properties: Shown) {
           ))}
         </ul>
       )}
-    </Card>
+    </SectionFrame>
   );
 }
 

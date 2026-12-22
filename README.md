@@ -181,6 +181,7 @@ thing's id (`referralCodeId`, `commissionId`, `commissionPayoutId`).
 | `CommissionPayoutSection`              | Staff (Set Document, Mark Paid, Delete Payout) or the referrer (no actions)                          |
 | `CommissionPayoutCard`                 | One payout; the document's upload is the application's (`renderDocumentUpload`, file-web-library)    |
 | `YourReferralSection`                  | The referrer: their codes and links with copy buttons, their totals, or Ask for a Code               |
+| `SectionFrame`                         | A section of cards: its heading and actions (wrapping on a phone), then its cards, never in a card   |
 
 Every section shows at once and streams its values in (give a promise), each change shows at once with a loader and
 goes back if the server refuses, and every result shows a notification (`ToastProvider` from interface-web-library).

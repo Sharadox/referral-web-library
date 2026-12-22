@@ -83,3 +83,10 @@ test("cancels through the card; one payout kind needs no choice; a reader gets n
   render(section({}));
   expect(screen.queryByRole("button", { name: "Pay Selected" })).toBeNull();
 });
+
+test("the section is a heading and its cards, never a card holding cards", () => {
+  const { container } = render(section({ onPayoutCreate: vi.fn() }));
+  expect(screen.getByRole("heading", { level: 3, name: "Commissions" })).toBeTruthy();
+  expect(container.querySelectorAll(".card").length).toBeGreaterThan(0);
+  expect(container.querySelectorAll(".card .card").length).toBe(0);
+});

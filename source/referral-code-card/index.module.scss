@@ -12,7 +12,10 @@
 .actions {
   @include row;
 }
+/* The link takes what is left of its line, breaking anywhere; its copy button keeps its size. */
 .link {
+  flex: 1 1 12ch;
+  min-width: 0;
   font-family: var(--interface-font-mono, ui-monospace, monospace);
   font-size: $label-size;
 }
