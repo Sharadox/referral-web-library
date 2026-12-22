@@ -85,3 +85,10 @@ test("a refused new code says why", async () => {
   await act(async () => fireEvent.submit(screen.getByRole("form")));
   expect(screen.getByText("Another code is the same.")).toBeTruthy();
 });
+
+test("the section is a heading and its cards, never a card holding cards", () => {
+  const { container } = render(section({ onCreate: vi.fn() }));
+  expect(screen.getByRole("heading", { level: 3, name: "Referral Codes" })).toBeTruthy();
+  expect(container.querySelectorAll(".card").length).toBeGreaterThan(0);
+  expect(container.querySelectorAll(".card .card").length).toBe(0);
+});

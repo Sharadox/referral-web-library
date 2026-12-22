@@ -67,3 +67,10 @@ test("one card per payout, its actions given the payout", async () => {
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Mark Paid" })));
   expect(onPay).toHaveBeenCalledWith(payout);
 });
+
+test("the section is a heading and its cards, never a card holding cards", () => {
+  const { container } = render(section({}));
+  expect(screen.getByRole("heading", { level: 3, name: "Payouts" })).toBeTruthy();
+  expect(container.querySelectorAll(".card").length).toBeGreaterThan(0);
+  expect(container.querySelectorAll(".card .card").length).toBe(0);
+});

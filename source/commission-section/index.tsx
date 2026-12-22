@@ -1,7 +1,6 @@
 "use client";
 import { Suspense, use, useMemo, useState } from "react";
 import { Button } from "@sharadox/interface-web-library/button";
-import { Card } from "@sharadox/interface-web-library/card";
 import { EmptyState } from "@sharadox/interface-web-library/empty-state";
 import { Select } from "@sharadox/interface-web-library/select";
 import { SkeletonValue } from "@sharadox/interface-web-library/skeleton-value";
@@ -9,6 +8,7 @@ import { useScreenAction } from "@sharadox/interface-web-library/screen-action";
 import { CommissionCard } from "@sharadox/referral-web-library/commission-card";
 import { COMMISSION_PAYOUT_KINDS } from "@sharadox/referral-web-library/referral";
 import { explainReferralRefusal, REFERRAL_WORDS, say } from "@sharadox/referral-web-library/referral-words";
+import { SectionFrame } from "@sharadox/referral-web-library/section-frame";
 import styles from "./index.module.scss";
 import type { CommissionSectionProperties } from "@sharadox/referral-web-library/commission-section/type";
 import type { Commission, CommissionPayoutKind } from "@sharadox/referral-web-library/referral/type";
@@ -58,7 +58,7 @@ function SectionView(properties: Shown) {
     </div>
   );
   return (
-    <Card title={say(REFERRAL_WORDS.commission.commissions, locale)} action={payout}>
+    <SectionFrame title={say(REFERRAL_WORDS.commission.commissions, locale)} action={payout}>
       {commissions === undefined ? (
         <SkeletonValue width="24ch" label={say(REFERRAL_WORDS.common.loading, locale)} />
       ) : commissions.length === 0 ? (
@@ -96,7 +96,7 @@ function SectionView(properties: Shown) {
           ))}
         </ul>
       )}
-    </Card>
+    </SectionFrame>
   );
 }
 

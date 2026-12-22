@@ -25,27 +25,38 @@ $label-size: var(--interface-label-size, 12px);
   gap: 8px;
 }
 
-// Labels and their values, two columns.
+// Labels and their values, two columns: the labels' at most 40% of the width (wrapping beyond), the values' the rest;
+// a value's buttons keep their size and wrap under it when the line is full.
 @mixin details {
   display: grid;
-  grid-template-columns: max-content 1fr;
+  grid-template-columns: fit-content(40%) minmax(0, 1fr);
   gap: 8px 16px;
   width: 100%;
+  min-width: 0;
   margin: 0;
   > div {
     display: contents;
   }
   dt {
+    min-width: 0;
     color: $soft;
     font-size: $label-size;
+    overflow-wrap: break-word;
   }
   dd {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
+    justify-content: flex-start;
     gap: 8px;
+    min-width: 0;
     margin: 0;
     color: $text;
     overflow-wrap: anywhere;
+    > :is(a, button) {
+      flex: none;
+      max-width: 100%;
+    }
   }
 }
 

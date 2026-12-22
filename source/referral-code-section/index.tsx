@@ -1,13 +1,13 @@
 "use client";
 import { Suspense, use, useMemo, useState } from "react";
 import { Button } from "@sharadox/interface-web-library/button";
-import { Card } from "@sharadox/interface-web-library/card";
 import { EmptyState } from "@sharadox/interface-web-library/empty-state";
 import { SkeletonValue } from "@sharadox/interface-web-library/skeleton-value";
 import { useScreenAction } from "@sharadox/interface-web-library/screen-action";
 import { ReferralCodeCard } from "@sharadox/referral-web-library/referral-code-card";
 import { ReferralCodeForm } from "@sharadox/referral-web-library/referral-code-form";
 import { explainReferralRefusal, REFERRAL_WORDS, say } from "@sharadox/referral-web-library/referral-words";
+import { SectionFrame } from "@sharadox/referral-web-library/section-frame";
 import styles from "./index.module.scss";
 import type { ReferralCodeSectionProperties } from "@sharadox/referral-web-library/referral-code-section/type";
 import type { ReferralCode } from "@sharadox/referral-web-library/referral/type";
@@ -42,7 +42,7 @@ function SectionView(properties: Shown) {
     </Button>
   );
   return (
-    <Card title={say(REFERRAL_WORDS.code.codes, locale)} action={add}>
+    <SectionFrame title={say(REFERRAL_WORDS.code.codes, locale)} action={add}>
       <div className={styles.section}>
         {adding && (
           <ReferralCodeForm
@@ -89,7 +89,7 @@ function SectionView(properties: Shown) {
           </ul>
         )}
       </div>
-    </Card>
+    </SectionFrame>
   );
 }
 

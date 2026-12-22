@@ -1,0 +1,25 @@
+@use "style/referral" as *;
+
+.section {
+  @include column(16px);
+  min-width: 0;
+}
+/* The heading and the section's actions: side by side, the actions under it, at its end, when both don't fit. */
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  min-width: 0;
+  > :last-child:not(:first-child) {
+    margin-inline-start: auto;
+  }
+}
+.title {
+  margin: 0;
+  color: $text;
+  font-size: 16px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
