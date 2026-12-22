@@ -86,7 +86,7 @@ const payout = (commissionIds: string[], amount: number, { credit = false, refer
 
 test("names its migrations and record table, and refuses names that aren't plain", () => {
   expect(REFERRAL_MIGRATION_TABLE).toBe("referral_migration");
-  expect(createReferralMigrations().map(({ name }) => name)).toEqual(["0001-referral"]);
+  expect(createReferralMigrations().map(({ name }) => name)).toEqual(["0001-referral", "0002-commission-adjust"]);
   expect(() => createReferralMigrations({ actorTable: "account.application_account; drop" })).toThrow();
   expect(() => createReferralMigrations({ schema: "Platform" })).toThrow();
   expect(createReferralMigrations({ schema: "shop" })[0]!.sql).toContain("set search_path = shop");
@@ -263,14 +263,16 @@ test("a commission is zero or more and never more than its base, with exactly on
   ).rejects.toThrow("type rows");
 });
 
-test("an earned or canceled commission keeps its amount, and a canceled one is never earned", async () => {
+test("a canceled commission or one in a payout keeps its amount (an earned one is adjusted until then), and a canceled one is never earned", async () => {
   const id = await code();
   const earned = await commission(id, 100);
+  await memory.database.updateTable("commission").set({ amount: 50 }).where("id", "=", earned).execute();
+  await payout([earned], 50);
   await expect(
     inTransaction((transaction) =>
-      transaction.updateTable("commission").set({ amount: 50 }).where("id", "=", earned).execute(),
+      transaction.updateTable("commission").set({ amount: 40 }).where("id", "=", earned).execute(),
     ),
-  ).rejects.toThrow("an earned or canceled commission keeps its amount");
+  ).rejects.toThrow("a canceled commission, or one in a payout, keeps its amount");
   const pending = await commission(id, 100, { earned: false });
   await memory.database
     .insertInto("commission_canceled")
@@ -280,7 +282,7 @@ test("an earned or canceled commission keeps its amount, and a canceled one is n
     inTransaction((transaction) =>
       transaction.updateTable("commission").set({ amount: 50 }).where("id", "=", pending).execute(),
     ),
-  ).rejects.toThrow("an earned or canceled commission keeps its amount");
+  ).rejects.toThrow("a canceled commission, or one in a payout, keeps its amount");
   await expect(
     inTransaction((transaction) =>
       transaction.insertInto("commission_earned").values({ commission_id: pending }).execute(),
@@ -288,7 +290,7 @@ test("an earned or canceled commission keeps its amount, and a canceled one is n
   ).rejects.toThrow("a canceled commission is never earned");
   await expect(
     inTransaction((transaction) =>
-      transaction.insertInto("commission_canceled").values({ commission_id: earned, reason_text: " " }).execute(),
+      transaction.insertInto("commission_canceled").values({ commission_id: pending, reason_text: " " }).execute(),
     ),
   ).rejects.toThrow("commission_canceled_reason_text_check");
 });

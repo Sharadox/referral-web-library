@@ -290,8 +290,24 @@ function referralMigration(schema: string, actorTable: string): string {
 }
 
 /**
+ * The second migration: an earned commission may still be adjusted (a refund lowered the work's money) until it is in
+ * a payout; a canceled one, or one in a payout (paid or not), keeps its amounts.
+ */
+function commissionAdjustMigration(schema: string): string {
+  return refuse(
+    "commission_settled_check",
+    `(new.amount, new.base_amount) is distinct from (old.amount, old.base_amount) and (
+          exists (select 1 from commission_canceled where commission_id = old.id)
+          or exists (select 1 from commission_payout_line where commission_id = old.id))`,
+    "a canceled commission, or one in a payout, keeps its amount",
+  )
+    .replace("create function", "create or replace function")
+    .replaceAll("{schema}", schema);
+}
+
+/**
  * referral-web-library's migrations, forward only, for `migrate` (or `migrateReferral`, which runs them in the right
- * schema): the referral tables in `schema` (`platform` unless told) with the audit columns referencing `actorTable`
+ * schema): the referral tables in `schema`, then earned commissions adjustable until paid out (`0002-commission-adjust`), (`platform` unless told) with the audit columns referencing `actorTable`
  * (`account.application_account`), the actor setting being `<schema>.actor`. The same options must be given every
  * time, or the migrations read as changed.
  *
@@ -304,5 +320,8 @@ export function createReferralMigrations({
 }: ReferralMigrationOptions = {}): Migration[] {
   checkIdentifier(schema, "schema");
   checkIdentifier(actorTable, "table", { qualified: true });
-  return [{ name: "0001-referral", sql: referralMigration(schema, actorTable) }];
+  return [
+    { name: "0001-referral", sql: referralMigration(schema, actorTable) },
+    { name: "0002-commission-adjust", sql: commissionAdjustMigration(schema) },
+  ];
 }

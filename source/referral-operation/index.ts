@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { isCursor } from "@sharadox/interface-web-library/page";
+import { adjustCommission } from "@sharadox/referral-web-library/commission-adjust";
 import { cancelCommission } from "@sharadox/referral-web-library/commission-cancel";
 import { listCommissions } from "@sharadox/referral-web-library/commission-list";
 import { createCommissionPayout } from "@sharadox/referral-web-library/commission-payout-create";
@@ -214,6 +215,15 @@ export function createReferralOperations(options: ReferralOptions) {
       input: z.object({ commissionId: id }),
       output: commission,
       run: (database, input) => readCommission(database, input, options),
+    }),
+    "commission-adjust": operation({
+      name: "commission-adjust",
+      way: "write",
+      description:
+        "Recomputes a pending or earned commission on a new base (in cents, without tax) after the work's money moved back, such as a refund, with the earning it was made with; refused once in a payout, paid or canceled.",
+      input: z.object({ commissionId: id, baseAmount: money }),
+      output: commission,
+      run: (database, input) => adjustCommission(database, input, options),
     }),
     "commission-cancel": operation({
       name: "commission-cancel",

@@ -99,7 +99,7 @@ The flow, as the application runs it:
    (`ReferralCodeField`). The server checks it with `checkReferralCode` (`referral-code-check`): the way it arrived,
    disabled, expired, used up, the client's own. The discount is `calculateReferralDiscount(code.discount, total)`.
 2. **Make the commission:** when the work is accepted, `createCommission(database, { referralCodeId, baseAmount })`
-   (none when it comes to zero); `updateCommission` recomputes it while pending if the total changes.
+   (none when it comes to zero); `updateCommission` recomputes it while pending if the total changes, and `adjustCommission` (`commission-adjust`) after a refund, earned too, until it is in a payout.
 3. **Earn it** when the work is paid: `earnCommission`; or cancel it (`cancelCommission`, with a reason).
 4. **Pay out** one referrer's earned commissions: `createCommissionPayout` (cash or credit), the referrer's document
    (`setCommissionPayoutDocument`), then `payCommissionPayout`. An unpaid payout may be deleted, freeing its
@@ -123,13 +123,15 @@ Every function takes the Kysely database, its input and `ReferralOptions`, and t
 
 ### Commissions
 
-| Export                                                                                                                                                      | What it does                                                          |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| `createCommission(database, { referralCodeId, baseAmount }, options)`                                                                                       | A pending commission from the code's earning, or null when it is zero |
-| `updateCommission(database, { commissionId, baseAmount }, options)`                                                                                         | Recomputes a pending one                                              |
-| `earnCommission(database, { commissionId }, options)`                                                                                                       | Earned (idempotent)                                                   |
-| `cancelCommission(database, { commissionId, reason }, options)`                                                                                             | Canceled with a reason (idempotent; not while in a payout)            |
-| `readCommission`, `listCommissions(database, { referrerPartyId?, referralCodeId?, commissionPayoutId?, commissionIds?, state?, cursor?, limit? }, options)` | Read them                                                             |
+| Export                                                                                                                                                      | What it does                                                            |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `createCommission(database, { referralCodeId, baseAmount }, options)`                                                                                       | A pending commission from the code's earning, or null when it is zero   |
+| `updateCommission(database, { commissionId, baseAmount }, options)`                                                                                         | Recomputes a pending one                                                |
+| `adjustCommission(database, { commissionId, baseAmount }, options)`                                                                                         | Recomputes a pending or earned one not yet in a payout (after a refund) |
+| `recomputeCommission(transaction, commission, base, options)`                                                                                               | The shared recomputation, in the caller's transaction                   |
+| `earnCommission(database, { commissionId }, options)`                                                                                                       | Earned (idempotent)                                                     |
+| `cancelCommission(database, { commissionId, reason }, options)`                                                                                             | Canceled with a reason (idempotent; not while in a payout)              |
+| `readCommission`, `listCommissions(database, { referrerPartyId?, referralCodeId?, commissionPayoutId?, commissionIds?, state?, cursor?, limit? }, options)` | Read them                                                               |
 
 ### Payouts
 

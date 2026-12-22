@@ -2,6 +2,10 @@
 
 What changed in each version of `@sharadox/referral-web-library`, newest first.
 
+## 0.1.3
+
+Commissions adjusted after a refund: `adjustCommission` and the `commission-adjust` operation recompute a pending or earned commission on a lower base until it is in a payout (migration `0002-commission-adjust` lets an earned commission's amount change until then); `recomputeCommission` is the shared step `updateCommission` uses too.
+
 ## 0.1.2
 
 Its sections are SectionFrames (a heading and its actions, wrapping on a phone, then the cards), never a card holding cards; label and value grids keep labels to 40% of the width and wrap a value's buttons; a code's link takes what its line leaves and its copy button keeps its size. New: section-frame (SectionFrame). Moves to interface-web-library 0.5.2-development.50 and money-web-library 0.1.2-development.11, the one interface build every site shares.
