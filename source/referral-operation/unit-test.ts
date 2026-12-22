@@ -38,6 +38,7 @@ test("declares every operation once, named after its key, with its way and words
     "referral-code-check",
     "commission-list",
     "commission-read",
+    "commission-adjust",
     "commission-cancel",
     "commission-payout-list",
     "commission-payout-read",
