@@ -11,6 +11,7 @@ import { SectionFrame } from "@sharadox/referral-web-library/section-frame";
 import styles from "./index.module.scss";
 import type { ReferralCodeSectionProperties } from "@sharadox/referral-web-library/referral-code-section/type";
 import type { ReferralCode } from "@sharadox/referral-web-library/referral/type";
+import type { ScreenAnswer } from "@sharadox/interface-web-library/screen-action/type";
 
 type Shown = Omit<ReferralCodeSectionProperties, "codes"> & { codes: readonly ReferralCode[] | undefined };
 
@@ -29,14 +30,17 @@ function SectionView(properties: Shown) {
   const run = useScreenAction(words);
   const [adding, setAdding] = useState(false);
   const [saving, setSaving] = useState(false);
+  // The server's refusal of the last Save, shown on its field with everything typed kept.
+  const [refusal, setRefusal] = useState<ScreenAnswer>(null);
   const add = onCreate && (
     <Button
       look="secondary"
       icon="plus"
-      disabled={codes === undefined || adding || saving}
-      pending={saving}
-      pendingLabel={say(REFERRAL_WORDS.common.loading, locale)}
-      onClick={() => setAdding(true)}
+      disabled={codes === undefined || adding}
+      onClick={() => {
+        setRefusal(null);
+        setAdding(true);
+      }}
     >
       {say(REFERRAL_WORDS.code.add, locale)}
     </Button>
@@ -52,11 +56,20 @@ function SectionView(properties: Shown) {
             defaults={defaults}
             referrers={referrers}
             onCancel={() => setAdding(false)}
+            pending={saving}
+            refusal={refusal}
             onSubmit={async (value) => {
-              setAdding(false);
+              // The form stays open, waiting: done, it closes; refused, it stays as typed.
+              let answer = null as ScreenAnswer;
+              setRefusal(null);
               setSaving(true);
-              await run(() => onCreate!(value), say(REFERRAL_WORDS.code.added, locale));
+              const done = await run(
+                async () => (answer = await onCreate!(value)),
+                say(REFERRAL_WORDS.code.added, locale),
+              );
               setSaving(false);
+              setRefusal(answer);
+              setAdding(!done);
             }}
           />
         )}

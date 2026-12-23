@@ -188,6 +188,8 @@ thing's id (`referralCodeId`, `commissionId`, `commissionPayoutId`).
 
 Every section shows at once and streams its values in (give a promise), each change shows at once with a loader and
 goes back if the server refuses, and every result shows a notification (`ToastProvider` from interface-web-library).
+A form (Add Code, Edit, Set Document) stays open while the server answers, Save showing its loader: done, it closes;
+refused, it stays as typed, the refusal on the field it is about (`ReferralCodeForm` takes `pending` and `refusal`).
 `CommissionSection` and `CommissionPayoutSection` take `hideTitle` (and `SectionFrame` an undefined `title`) for a page whose
 section heading already names them: no heading of their own. Words are `REFERRAL_WORDS` (`en`, `pt`), with `say`, `discountWords`, `earningWords`, `wayWords`, `stateWords`.
 

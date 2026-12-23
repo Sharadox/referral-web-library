@@ -1,6 +1,6 @@
 {
   "name": "@sharadox/referral-web-library",
-  "version": "0.1.10",
+  "version": "0.1.11",
   "description": "Referrals for web applications: referrers' codes, the discount a code gives, the commission it earns, and the commissions' payouts in cash or credit.",
   "private": false,
   "license": "SEE LICENSE IN LICENSE.md",

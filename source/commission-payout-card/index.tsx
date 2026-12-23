@@ -21,6 +21,7 @@ import styles from "./index.module.scss";
 import type { CommissionPayoutCardProperties } from "@sharadox/referral-web-library/commission-payout-card/type";
 
 import type { CommissionPayout } from "@sharadox/referral-web-library/referral/type";
+import type { ScreenAnswer } from "@sharadox/interface-web-library/screen-action/type";
 
 /**
  * One payout on a card: its state, total, how it pays (cash with what is withheld and paid out, or credit), the
@@ -50,13 +51,18 @@ export function CommissionPayoutCard(properties: CommissionPayoutCardProperties)
   const shown = moving?.from === payout ? moving.to : payout;
   const pending = moving?.from === payout;
   const tag = REFERRAL_LOCALE_TAGS[locale];
-  const move = async (to: CommissionPayout, action: () => Promise<{ reason: string } | null>, done: string) => {
+  const move = async (to: CommissionPayout, action: () => Promise<ScreenAnswer>, done: string) => {
     setMoving({ from: payout, to });
-    if (!(await run(action, done))) setMoving(null);
+    const kept = await run(action, done);
+    if (!kept) setMoving(null);
+    return kept;
   };
+  // The document number's refusal, on its field while the form stays open as typed.
+  const [numberError, setNumberError] = useState<string | null>(null);
   const close = () => {
     setSetting(false);
     setFileId(null);
+    setNumberError(null);
   };
   const unpaid = shown.state === "unpaid";
   const payable = shown.kind.type === "credit" || shown.document !== null;
@@ -148,12 +154,19 @@ export function CommissionPayoutCard(properties: CommissionPayoutCardProperties)
             event.preventDefault();
             const documentNumber = String(new FormData(event.currentTarget).get("documentNumber")).trim();
             const chosen = document!;
-            close();
-            await move(
+            // Shown at once, the form open and waiting: done, it closes; refused, it stays as typed.
+            let answer = null as ScreenAnswer;
+            setNumberError(null);
+            const done = await move(
               { ...payout, document: { documentNumber, fileId: chosen } },
-              () => onDocumentSet!({ documentNumber, fileId: chosen }),
+              async () => (answer = await onDocumentSet!({ documentNumber, fileId: chosen })),
               say(REFERRAL_WORDS.payout.documentSaved, locale),
             );
+            if (done) close();
+            else
+              setNumberError(
+                answer?.reason === "document-number-invalid" ? explainReferralRefusal(answer, locale) : null,
+              );
           }}
         >
           <TextField
@@ -163,6 +176,7 @@ export function CommissionPayoutCard(properties: CommissionPayoutCardProperties)
             hint={say(REFERRAL_WORDS.payout.documentHint, locale)}
             maxLength={DOCUMENT_NUMBER_MAXIMUM_LENGTH}
             required
+            error={numberError}
           />
           <div className={styles.upload} aria-label={say(REFERRAL_WORDS.payout.documentFile, locale)} role="group">
             {renderDocumentUpload?.(setFileId)}
@@ -172,7 +186,13 @@ export function CommissionPayoutCard(properties: CommissionPayoutCardProperties)
             <Button type="button" look="plain" onClick={close}>
               {say(REFERRAL_WORDS.common.cancel, locale)}
             </Button>
-            <Button type="submit" look="primary" disabled={document === null}>
+            <Button
+              type="submit"
+              look="primary"
+              disabled={document === null}
+              pending={pending}
+              pendingLabel={say(REFERRAL_WORDS.common.saving, locale)}
+            >
               {say(REFERRAL_WORDS.common.save, locale)}
             </Button>
           </div>

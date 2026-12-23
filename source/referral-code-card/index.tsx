@@ -20,6 +20,7 @@ import {
 import styles from "./index.module.scss";
 import type { ReferralCodeCardProperties } from "@sharadox/referral-web-library/referral-code-card/type";
 import type { ReferralCode } from "@sharadox/referral-web-library/referral/type";
+import type { ScreenAnswer } from "@sharadox/interface-web-library/screen-action/type";
 
 /**
  * One referral code on a card: the code (with a copy button), its state, its referrer when named, how it may arrive,
@@ -47,9 +48,13 @@ export function ReferralCodeCard(properties: ReferralCodeCardProperties) {
   const [moving, setMoving] = useState<{ from: ReferralCode; to: ReferralCode } | null>(null);
   const shown = moving?.from === code ? moving.to : code;
   const pending = moving?.from === code;
-  const move = async (to: ReferralCode, action: () => Promise<{ reason: string } | null>, done: string) => {
+  // The server's refusal of the last Save, shown on its field while the form stays open as typed.
+  const [refusal, setRefusal] = useState<ScreenAnswer>(null);
+  const move = async (to: ReferralCode, action: () => Promise<ScreenAnswer>, done: string) => {
     setMoving({ from: code, to });
-    if (!(await run(action, done))) setMoving(null);
+    const kept = await run(action, done);
+    if (!kept) setMoving(null);
+    return kept;
   };
   const copy = (value: string) => (
     <CopyButton
@@ -61,7 +66,15 @@ export function ReferralCodeCard(properties: ReferralCodeCardProperties) {
   const actions = !editing && (onSave || onDisable || onEnable) && (
     <div className={styles.actions}>
       {onSave && (
-        <Button look="secondary" icon="pencil" disabled={pending} onClick={() => setEditing(true)}>
+        <Button
+          look="secondary"
+          icon="pencil"
+          disabled={pending}
+          onClick={() => {
+            setRefusal(null);
+            setEditing(true);
+          }}
+        >
           {say(REFERRAL_WORDS.common.edit, locale)}
         </Button>
       )}
@@ -103,13 +116,19 @@ export function ReferralCodeCard(properties: ReferralCodeCardProperties) {
           today={today}
           code={shown}
           onCancel={() => setEditing(false)}
+          pending={pending}
+          refusal={refusal}
           onSubmit={async (value) => {
-            setEditing(false);
-            await move(
+            // Shown at once, the form open and waiting: done, it closes; refused, it stays as typed.
+            let answer = null as ScreenAnswer;
+            setRefusal(null);
+            const done = await move(
               { ...code, ...value, code: value.code?.trim().toUpperCase() ?? code.code },
-              () => onSave!(value),
+              async () => (answer = await onSave!(value)),
               say(REFERRAL_WORDS.code.saved, locale),
             );
+            setRefusal(answer);
+            setEditing(!done);
           }}
         />
       ) : (

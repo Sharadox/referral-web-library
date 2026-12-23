@@ -97,3 +97,27 @@ test("an emptied code keeps its text while saving", async () => {
   expect(onSave).toHaveBeenCalledWith(expect.not.objectContaining({ code: expect.anything() }));
   expect(screen.getByRole("heading", { name: "ANA2027" })).toBeTruthy();
 });
+
+test("a refused edit keeps the form open as typed, the refusal on its field, and the code goes back", async () => {
+  const onSave = vi.fn(async (): Promise<{ reason: string } | null> => ({ reason: "code-taken" }));
+  render(card({ onSave }));
+  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Referral Code" }), { target: { value: "RUI1234" } });
+  await act(async () => fireEvent.submit(screen.getByRole("form")));
+  const text = screen.getByRole("textbox", { name: "Referral Code" }) as HTMLInputElement;
+  expect(text.value).toBe("RUI1234");
+  expect(text.getAttribute("aria-invalid")).toBe("true");
+  expect(screen.getByRole("heading", { name: "ANA2027" })).toBeTruthy();
+  // A refusal about the dates or the limit shows on its own field.
+  onSave.mockImplementation(async () => ({ reason: "use-limit-invalid" }));
+  await act(async () => fireEvent.submit(screen.getByRole("form")));
+  expect(text.getAttribute("aria-invalid")).toBeNull();
+  expect(screen.getByRole("spinbutton", { name: "Use Limit" }).getAttribute("aria-invalid")).toBe("true");
+  onSave.mockImplementation(async () => ({ reason: "date-invalid" }));
+  await act(async () => fireEvent.submit(screen.getByRole("form")));
+  expect(screen.getByLabelText("Last Day").getAttribute("aria-invalid")).toBe("true");
+  onSave.mockImplementation(async () => null);
+  await act(async () => fireEvent.submit(screen.getByRole("form")));
+  expect(screen.queryByRole("form")).toBeNull();
+  expect(screen.getByRole("heading", { name: "RUI1234" })).toBeTruthy();
+});

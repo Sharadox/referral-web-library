@@ -1,3 +1,4 @@
+import type { ScreenRefusal } from "@sharadox/interface-web-library/screen-action/type";
 import type { SelectOption } from "@sharadox/interface-web-library/select/type";
 import type { ReferralLocale } from "@sharadox/referral-web-library/referral-words/type";
 import type {
@@ -33,4 +34,8 @@ export interface ReferralCodeFormProperties {
   referrers?: readonly SelectOption[];
   onSubmit: (value: ReferralCodeFormValue) => void;
   onCancel: () => void;
+  /** The server is answering Save: Save shows its loader. */
+  pending?: boolean;
+  /** The server's refusal of the last Save: shown on the field it is about, everything typed kept. */
+  refusal?: ScreenRefusal | null;
 }
