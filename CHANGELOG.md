@@ -2,6 +2,10 @@
 
 What changed in each version of `@sharadox/referral-web-library`, newest first.
 
+## 0.1.5
+
+The payout document's link never prefetches its file (the prefetch was refused by CORS).
+
 ## 0.1.4
 
 interface-web-library 0.5.3: one copy.

@@ -10,7 +10,7 @@ export interface CommissionPayoutCardProperties {
   title?: string;
   /** The referrer's name, when several referrers' payouts are listed. */
   referrerName?: string;
-  /** Where the document's file opens (the application's `/file/<id>.pdf`), when there is one. */
+  /** Where the document's file opens (the application's `/file/<id>.pdf`), when there is one; its link never prefetches. */
   documentAddress?: string;
   /**
    * The document file's upload (the application's file-web-library `FileDrop`), inside Set Document: call `uploaded`

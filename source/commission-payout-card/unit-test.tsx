@@ -7,6 +7,18 @@ import { CommissionPayoutCard } from "@sharadox/referral-web-library/commission-
 import type { CommissionPayoutCardProperties } from "@sharadox/referral-web-library/commission-payout-card/type";
 import type { CommissionPayout } from "@sharadox/referral-web-library/referral/type";
 
+// next/link prefetches what it links to; the prefetch setting each link was given is kept to be checked.
+const linkPrefetch = vi.hoisted(() => new Map<string, unknown>());
+vi.mock("next/link", async (importOriginal) => {
+  const { default: Link } = await importOriginal<typeof import("next/link")>();
+  return {
+    default: (properties: Parameters<typeof Link>[0]) => {
+      linkPrefetch.set(String(properties.href), properties.prefetch);
+      return <Link {...properties} />;
+    },
+  };
+});
+
 afterEach(cleanup);
 
 const euros = (cents: number) => createMoney(cents, "EUR");
@@ -70,6 +82,14 @@ test("with a document, Mark Paid pays at once, then the payout has no actions", 
   expect(onPay).toHaveBeenCalled();
   expect(screen.getByText("Paga")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Marcar como Pago" })).toBeNull();
+});
+
+test("the document is a stored file, so its link never prefetches it", () => {
+  linkPrefetch.clear();
+  const withDocument = { ...payout, document: { documentNumber: "FR 1", fileId: "f1" } };
+  render(card({ payout: withDocument, documentAddress: "/file/f1.pdf" }));
+  expect(screen.getByRole("link", { name: "Open Document" })).toBeTruthy();
+  expect(linkPrefetch.get("/file/f1.pdf")).toBe(false);
 });
 
 test("credit is paid without a document; a refused pay goes back; Delete and Cancel", async () => {

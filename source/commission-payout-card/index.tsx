@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 import { useMemo, useState } from "react";
 import { Button } from "@sharadox/interface-web-library/button";
 import { Card } from "@sharadox/interface-web-library/card";
@@ -17,7 +18,13 @@ import {
   stateWords,
 } from "@sharadox/referral-web-library/referral-words";
 import styles from "./index.module.scss";
+import type { ButtonLinkProperties } from "@sharadox/interface-web-library/button/type";
 import type { CommissionPayoutCardProperties } from "@sharadox/referral-web-library/commission-payout-card/type";
+
+/** The document's link: a stored file (`/file/…`, a redirect to storage), which a prefetch can't follow (CORS). */
+function DocumentLink(properties: ButtonLinkProperties) {
+  return <Link {...properties} prefetch={false} />;
+}
 import type { CommissionPayout } from "@sharadox/referral-web-library/referral/type";
 
 /**
@@ -125,7 +132,7 @@ export function CommissionPayoutCard(properties: CommissionPayoutCardProperties)
             <dd>
               {shown.document ? shown.document.documentNumber : say(REFERRAL_WORDS.payout.documentMissing, locale)}
               {shown.document && documentAddress && (
-                <Button look="plain" href={documentAddress} arrow={false}>
+                <Button look="plain" href={documentAddress} link={DocumentLink} arrow={false}>
                   {say(REFERRAL_WORDS.payout.documentOpen, locale)}
                 </Button>
               )}
