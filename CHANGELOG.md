@@ -2,6 +2,10 @@
 
 What changed in each version of `@sharadox/referral-web-library`, newest first.
 
+## 0.1.9
+
+Uses the newest development builds (web-library 0.12.1-development.75, interface-web-library 0.5.5-development.59 and the libraries below them), so the Luis Pires Decor sites install one copy of each.
+
 ## 0.1.8
 
 CommissionSection and CommissionPayoutSection take hideTitle (SectionFrame an optional title), for a page whose section heading already names them.
