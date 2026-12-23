@@ -20,7 +20,8 @@ earns the referrer, and the commissions' payouts in cash or credit, with the ref
   (a commission above its base, a payout that doesn't add up to its commissions, cash paid without a document).
 - **No other domain library:** referrers are party-web-library's Parties and documents file-web-library's files, named
   by id only (`REFERRAL_OUTSIDE_REFERENCES`); the application composing them adds the foreign keys. Jobs, invoices,
-  credits and emails are the application's: every change calls the injected `onEvent` in its own transaction.
+  credits and emails are the application's: every change calls the injected `onEvent` in its own transaction. Only
+  file-web-library's `FileLink` is imported (the document's link, which never prefetches the stored file).
 - **Agent-first:** every action is a declared operation (`createReferralOperations`) with zod schemas.
 - **Screens** in English and Portuguese, made of `@sharadox/interface-web-library`'s pieces: the staff's Referral
   Codes, Commissions and Payouts sections, the referrer's Your Referrals, and the coupon field of a quotation page or a
