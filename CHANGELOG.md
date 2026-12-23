@@ -2,6 +2,10 @@
 
 What changed in each version of `@sharadox/referral-web-library`, newest first.
 
+## 0.1.6
+
+The payout's document link is file-web-library's FileLink (its own copy removed).
+
 ## 0.1.5
 
 The payout document's link never prefetches its file (the prefetch was refused by CORS).
