@@ -79,11 +79,19 @@ test("Add Code opens the form, and the new code is made by the server", async ()
   expect(screen.queryByRole("form")).toBeNull();
 });
 
-test("a refused new code says why", async () => {
-  render(section({ onCreate: vi.fn(async () => ({ reason: "code-taken" })) }));
+test("a refused new code says why, and keeps its form open as typed with the refusal on its field", async () => {
+  const onCreate = vi.fn(async (): Promise<{ reason: string } | null> => ({ reason: "code-taken" }));
+  render(section({ onCreate }));
   fireEvent.click(screen.getByRole("button", { name: "Add Code" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Referral Code" }), { target: { value: "ANA2027" } });
   await act(async () => fireEvent.submit(screen.getByRole("form")));
-  expect(screen.getByText("Another code is the same.")).toBeTruthy();
+  expect(screen.getAllByText("Another code is the same.").length).toBeGreaterThan(0);
+  const text = screen.getByRole("textbox", { name: "Referral Code" }) as HTMLInputElement;
+  expect(text.value).toBe("ANA2027");
+  expect(text.getAttribute("aria-invalid")).toBe("true");
+  onCreate.mockImplementation(async () => null);
+  await act(async () => fireEvent.submit(screen.getByRole("form")));
+  expect(screen.queryByRole("form")).toBeNull();
 });
 
 test("the section is a heading and its cards, never a card holding cards", () => {

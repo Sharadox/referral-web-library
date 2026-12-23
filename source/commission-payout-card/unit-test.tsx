@@ -123,3 +123,41 @@ test("for the referrer, no actions at all", () => {
   expect(screen.queryByRole("button", { name: "Mark Paid" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Set Document" })).toBeNull();
 });
+
+test("a refused document keeps its form open as typed, the number's refusal on its field", async () => {
+  const onDocumentSet = vi.fn(async (): Promise<{ reason: string } | null> => ({ reason: "document-number-invalid" }));
+  render(
+    card({
+      onDocumentSet,
+      renderDocumentUpload: (uploaded) => (
+        <button type="button" onClick={() => uploaded("f1")}>
+          Upload
+        </button>
+      ),
+    }),
+  );
+  fireEvent.click(screen.getAllByRole("button", { name: "Set Document" })[0]!);
+  fireEvent.click(screen.getByRole("button", { name: "Upload" }));
+  fireEvent.change(screen.getByLabelText("Document Number"), { target: { value: "FR 12" } });
+  await act(async () => fireEvent.submit(dialog().querySelector("form")!));
+  const number = screen.getByLabelText("Document Number") as HTMLInputElement;
+  expect(number.value).toBe("FR 12");
+  expect(number.getAttribute("aria-invalid")).toBe("true");
+  expect(screen.getByText("File ready.")).toBeTruthy();
+  expect(screen.getByText("No Document Yet")).toBeTruthy();
+  // Refused for something else, or failed: the form stays, nothing marked.
+  onDocumentSet.mockImplementation(async () => ({ reason: "payout-paid" }));
+  await act(async () => fireEvent.submit(dialog().querySelector("form")!));
+  expect(number.getAttribute("aria-invalid")).toBeNull();
+  onDocumentSet.mockImplementation(async () => {
+    throw new Error("offline");
+  });
+  await act(async () => fireEvent.submit(dialog().querySelector("form")!));
+  expect(number.getAttribute("aria-invalid")).toBeNull();
+  onDocumentSet.mockImplementation(async () => null);
+  expect((dialog() as HTMLDialogElement).open).toBe(true);
+  await act(async () => fireEvent.submit(dialog().querySelector("form")!));
+  expect(screen.getByText("Document saved.")).toBeTruthy();
+  expect(screen.getByText("FR 12")).toBeTruthy();
+  expect(dialog().hasAttribute("data-closing") || !(dialog() as HTMLDialogElement).open).toBe(true);
+});

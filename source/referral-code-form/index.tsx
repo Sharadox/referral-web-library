@@ -100,6 +100,13 @@ function ValueFields({
   );
 }
 
+/** The field each refusal of a code's Save is about. */
+const REFUSAL_FIELD: Record<string, string> = {
+  "code-invalid": "code",
+  "code-taken": "code",
+  "date-invalid": "expiry-date",
+  "use-limit-invalid": "use-limit",
+};
 /**
  * A code's form, for a new code or an edited one: its text (left empty, one is made), how it may arrive (by link, typed
  * as a coupon, or both), what the client gets and what the referrer earns (each a percentage or a fixed amount, zero
@@ -118,7 +125,12 @@ export function ReferralCodeForm({
   referrers,
   onSubmit,
   onCancel,
+  pending = false,
+  refusal = null,
 }: ReferralCodeFormProperties) {
+  /** The refusal's words on the field it is about. */
+  const errorOn = (field: string) =>
+    refusal && REFUSAL_FIELD[refusal.reason] === field ? explainReferralRefusal(refusal, locale) : null;
   const id = useId();
   const [ways, setWays] = useState<readonly ReferralWay[]>(code?.ways ?? defaults.ways);
   const [discount, setDiscount] = useState(() => draftOf(code?.discount ?? defaults.discount, currency));
@@ -172,6 +184,7 @@ export function ReferralCodeForm({
         spellCheck={false}
         hint={say(REFERRAL_WORDS.code.codeHint, locale)}
         required={code !== undefined}
+        error={errorOn("code")}
       />
       <fieldset className={styles.group} aria-describedby={waysError ? `${id}-ways` : undefined}>
         <legend>{say(REFERRAL_WORDS.code.ways, locale)}</legend>
@@ -213,6 +226,7 @@ export function ReferralCodeForm({
         defaultValue={code?.expiryDate ?? ""}
         min={today}
         today={today}
+        error={errorOn("expiry-date")}
       />
       <NumberField
         label={say(REFERRAL_WORDS.code.useLimit, locale)}
@@ -222,12 +236,13 @@ export function ReferralCodeForm({
         onChange={setUseLimit}
         min={1}
         step={1}
+        error={errorOn("use-limit")}
       />
       <div className={styles.buttons}>
         <Button type="button" look="plain" onClick={onCancel}>
           {say(REFERRAL_WORDS.common.cancel, locale)}
         </Button>
-        <Button type="submit" look="primary">
+        <Button type="submit" look="primary" pending={pending} pendingLabel={say(REFERRAL_WORDS.common.saving, locale)}>
           {say(REFERRAL_WORDS.common.save, locale)}
         </Button>
       </div>
