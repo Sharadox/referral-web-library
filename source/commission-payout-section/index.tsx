@@ -16,7 +16,7 @@ function SectionView(properties: Shown) {
   const { locale, payouts, payoutTitle, referrerName, documentAddress, renderDocumentUpload } = properties;
   const { onDocumentSet, onPay, onDelete } = properties;
   return (
-    <SectionFrame title={say(REFERRAL_WORDS.payout.payouts, locale)}>
+    <SectionFrame title={properties.hideTitle ? undefined : say(REFERRAL_WORDS.payout.payouts, locale)}>
       {payouts === undefined ? (
         <SkeletonValue width="24ch" label={say(REFERRAL_WORDS.common.loading, locale)} />
       ) : payouts.length === 0 ? (

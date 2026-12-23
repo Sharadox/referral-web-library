@@ -23,3 +23,13 @@ test("without actions, only the heading and the cards", () => {
   render(<SectionFrame title="Payouts">none</SectionFrame>);
   expect(screen.getByRole("heading", { name: "Payouts" }).nextElementSibling).toBeNull();
 });
+
+test("without a title (the page's section heading already says it), no heading, the actions still there", () => {
+  render(
+    <SectionFrame title={undefined} action={<button type="button">Pay Selected</button>}>
+      none
+    </SectionFrame>,
+  );
+  expect(screen.queryByRole("heading")).toBeNull();
+  expect(screen.getByRole("button", { name: "Pay Selected" })).toBeTruthy();
+});

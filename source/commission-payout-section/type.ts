@@ -22,4 +22,6 @@ export interface CommissionPayoutSectionProperties {
   ) => Promise<ScreenAnswer>;
   onPay?: (payout: CommissionPayout) => Promise<ScreenAnswer>;
   onDelete?: (payout: CommissionPayout) => Promise<ScreenAnswer>;
+  /** Draws the section without its own heading, for a page whose section heading already says it. */
+  hideTitle?: boolean;
 }
