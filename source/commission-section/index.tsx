@@ -58,7 +58,10 @@ function SectionView(properties: Shown) {
     </div>
   );
   return (
-    <SectionFrame title={say(REFERRAL_WORDS.commission.commissions, locale)} action={payout}>
+    <SectionFrame
+      title={properties.hideTitle ? undefined : say(REFERRAL_WORDS.commission.commissions, locale)}
+      action={payout}
+    >
       {commissions === undefined ? (
         <SkeletonValue width="24ch" label={say(REFERRAL_WORDS.common.loading, locale)} />
       ) : commissions.length === 0 ? (

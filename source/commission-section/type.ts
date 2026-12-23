@@ -15,4 +15,6 @@ export interface CommissionSectionProperties {
   /** Staff actions, each shown when given. */
   onPayoutCreate?: (commissionIds: string[], kind: CommissionPayoutKind) => Promise<ScreenAnswer>;
   onCancel?: (commission: Commission, reason: string) => Promise<ScreenAnswer>;
+  /** Draws the section without its own heading, for a page whose section heading already says it. */
+  hideTitle?: boolean;
 }

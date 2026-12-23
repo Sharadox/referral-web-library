@@ -188,7 +188,8 @@ thing's id (`referralCodeId`, `commissionId`, `commissionPayoutId`).
 
 Every section shows at once and streams its values in (give a promise), each change shows at once with a loader and
 goes back if the server refuses, and every result shows a notification (`ToastProvider` from interface-web-library).
-Words are `REFERRAL_WORDS` (`en`, `pt`), with `say`, `discountWords`, `earningWords`, `wayWords`, `stateWords`.
+`CommissionSection` and `CommissionPayoutSection` take `hideTitle` (and `SectionFrame` an undefined `title`) for a page whose
+section heading already names them: no heading of their own. Words are `REFERRAL_WORDS` (`en`, `pt`), with `say`, `discountWords`, `earningWords`, `wayWords`, `stateWords`.
 
 ```tsx
 // The referrer's page

@@ -2,6 +2,10 @@
 
 What changed in each version of `@sharadox/referral-web-library`, newest first.
 
+## 0.1.8
+
+CommissionSection and CommissionPayoutSection take hideTitle (SectionFrame an optional title), for a page whose section heading already names them.
+
 ## 0.1.7
 
 Uses interface-web-library 0.5.4-development.56 (and money-web-library 0.1.4-development.17, file-web-library 0.1.7-development.25 where it uses them), so the platform installs one copy of each.

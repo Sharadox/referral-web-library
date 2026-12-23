@@ -74,3 +74,8 @@ test("the section is a heading and its cards, never a card holding cards", () =>
   expect(container.querySelectorAll(".card").length).toBeGreaterThan(0);
   expect(container.querySelectorAll(".card .card").length).toBe(0);
 });
+
+test("hideTitle: under a section heading that already says it, no heading of its own", async () => {
+  await act(async () => render(section({ hideTitle: true })));
+  expect(screen.queryByRole("heading", { name: "Payouts" })).toBeNull();
+});

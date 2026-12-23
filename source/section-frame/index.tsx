@@ -12,7 +12,7 @@ export function SectionFrame({ title, action, children }: SectionFrameProperties
   return (
     <div className={styles.section}>
       <div className={styles.header}>
-        <h3 className={styles.title}>{title}</h3>
+        {title && <h3 className={styles.title}>{title}</h3>}
         {action}
       </div>
       {children}
