@@ -2,6 +2,10 @@
 
 What changed in each version of `@sharadox/referral-web-library`, newest first.
 
+## 0.1.12
+
+Built with interface-web-library 0.5.8-development.69 and the newest file and money builds.
+
 ## 0.1.11
 
 Add Code, Edit and Set Document keep their forms open while the server answers (Save shows its loader): a refused one stays as typed, the refusal on its field, instead of closing and losing it.
