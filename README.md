@@ -173,18 +173,18 @@ thing's id (`referralCodeId`, `commissionId`, `commissionPayoutId`).
 
 ### Screens
 
-| Component                              | For                                                                                                  |
-| -------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `ReferralLinkRemember`                 | Every page: remembers the link's code once consent allows, forgets it when withdrawn (draws nothing) |
-| `ReferralCodeField`                    | A quotation page or a contact form: Apply, what it gives, Remove Code; applies the remembered code   |
-| `ReferralCodeSection`                  | Staff: the codes, Add Code (with the referrer to choose), Edit, Disable, Enable                      |
-| `ReferralCodeCard`, `ReferralCodeForm` | One code, and its form                                                                               |
-| `CommissionSection`                    | Staff: the commissions, select earned ones and Pay Selected (cash or credit), Cancel Commission      |
-| `CommissionCard`                       | One commission                                                                                       |
-| `CommissionPayoutSection`              | Staff (Set Document, Mark Paid, Delete Payout) or the referrer (no actions)                          |
-| `CommissionPayoutCard`                 | One payout; the document's upload is the application's (`renderDocumentUpload`, file-web-library)    |
-| `YourReferralSection`                  | The referrer: their codes and links with copy buttons, their totals, or Ask for a Code               |
-| `SectionFrame`                         | A section of cards: its heading and actions (wrapping on a phone), then its cards, never in a card   |
+| Component                              | For                                                                                                                                  |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `ReferralLinkRemember`                 | Every page: remembers the link's code once consent allows, forgets it when withdrawn (draws nothing)                                 |
+| `ReferralCodeField`                    | A quotation page or a contact form: Apply, what it gives, Remove Code; applies the remembered code                                   |
+| `ReferralCodeSection`                  | Staff: the codes, Add Code (with the referrer to choose), Edit, Disable, Enable                                                      |
+| `ReferralCodeCard`, `ReferralCodeForm` | One code, and its form                                                                                                               |
+| `CommissionSection`                    | Staff: the commissions, select earned ones and Pay Selected (cash or credit), Cancel Commission                                      |
+| `CommissionCard`                       | One commission                                                                                                                       |
+| `CommissionPayoutSection`              | Staff (Set Document, Mark Paid, Delete Payout) or the referrer (no actions)                                                          |
+| `CommissionPayoutCard`                 | One payout; the document's upload is the application's (`renderDocumentUpload`, file-web-library)                                    |
+| `YourReferralSection`                  | The referrer: their codes and links with copy buttons, their totals, or Ask for a Code                                               |
+| `SectionFrame`                         | A section of cards: its heading, the line saying what it holds (`description`, required beside a title), and actions, then its cards |
 
 Every section shows at once and streams its values in (give a promise), each change shows at once with a loader and
 goes back if the server refuses, and every result shows a notification (`ToastProvider` from interface-web-library).

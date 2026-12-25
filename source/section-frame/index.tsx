@@ -6,13 +6,18 @@ import type { SectionFrameProperties } from "@sharadox/referral-web-library/sect
  * inside a card of its own (a card holding cards squeezes them on a phone).
  *
  * @example
- * <SectionFrame title="Referral Codes" action={<Button>Add Code</Button>}><ul>…</ul></SectionFrame>
+ * <SectionFrame title="Referral Codes" description="Codes people share with friends." action={<Button>Add Code</Button>}><ul>…</ul></SectionFrame>
  */
-export function SectionFrame({ title, action, children }: SectionFrameProperties) {
+export function SectionFrame({ title, description, action, children }: SectionFrameProperties) {
   return (
     <div className={styles.section}>
       <div className={styles.header}>
-        {title && <h3 className={styles.title}>{title}</h3>}
+        {title && (
+          <div className={styles.heading}>
+            <h3 className={styles.title}>{title}</h3>
+            {description && <p className={styles.description}>{description}</p>}
+          </div>
+        )}
         {action}
       </div>
       {children}
