@@ -2,6 +2,10 @@
 
 What changed in each version of `@sharadox/referral-web-library`, newest first.
 
+## 0.1.15
+
+One copy of each library: interface 0.5.11-development.80, money 0.1.10-development.36, file 0.1.13-development.44.
+
 ## 0.1.14
 
 Titled cards and sections say what they are, in plain words (English and Portuguese); a unit test checks none goes without. Interface 0.5.10, money 0.1.9.
