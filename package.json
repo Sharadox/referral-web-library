@@ -1,6 +1,6 @@
 {
   "name": "@sharadox/referral-web-library",
-  "version": "0.1.16",
+  "version": "0.1.17",
   "description": "Referrals for web applications: referrers' codes, the discount a code gives, the commission it earns, and the commissions' payouts in cash or credit.",
   "private": false,
   "license": "SEE LICENSE IN LICENSE.md",
@@ -73,9 +73,9 @@
   "dependencies": {
     "@sharadox/consent-web-library": "0.4.4-development.74",
     "@sharadox/database-web-library": "0.8.1-development.60",
-    "@sharadox/file-web-library": "0.1.14-development.47",
-    "@sharadox/interface-web-library": "0.5.12-development.89",
-    "@sharadox/money-web-library": "0.1.11-development.39",
+    "@sharadox/file-web-library": "0.1.15-development.50",
+    "@sharadox/interface-web-library": "0.5.13-development.94",
+    "@sharadox/money-web-library": "0.1.12-development.42",
     "@sharadox/time-web-library": "0.5.1-development.68",
     "@sharadox/web-library": "0.12.1-development.75",
     "kysely": "^0.28.21",
