@@ -60,6 +60,7 @@ function SectionView(properties: Shown) {
   return (
     <SectionFrame
       title={properties.hideTitle ? undefined : say(REFERRAL_WORDS.commission.commissions, locale)}
+      description={properties.hideTitle ? undefined : say(REFERRAL_WORDS.commission.commissionsText, locale)}
       action={payout}
     >
       {commissions === undefined ? (

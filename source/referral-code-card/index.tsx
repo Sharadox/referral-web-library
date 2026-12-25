@@ -108,7 +108,7 @@ export function ReferralCodeCard(properties: ReferralCodeCardProperties) {
   );
 
   return (
-    <Card title={shown.code} action={actions}>
+    <Card title={shown.code} description={null} action={actions}>
       {editing ? (
         <ReferralCodeForm
           locale={locale}

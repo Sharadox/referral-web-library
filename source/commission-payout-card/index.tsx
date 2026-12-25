@@ -98,7 +98,7 @@ export function CommissionPayoutCard(properties: CommissionPayoutCardProperties)
   );
   const document = fileId ?? shown.document?.fileId ?? null;
   return (
-    <Card title={title ?? say(REFERRAL_WORDS.payout.payout, locale)}>
+    <Card title={title ?? say(REFERRAL_WORDS.payout.payout, locale)} description={null}>
       <div className={styles.payout} aria-busy={pending || undefined}>
         <div className={styles.actions}>
           <StatusBadge tone={COMMISSION_PAYOUT_TONE[shown.state]}>

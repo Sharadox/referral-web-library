@@ -50,7 +50,10 @@ export function CommissionCard(properties: CommissionCardProperties) {
   const close = () => setCanceling(false);
   const open = state === "pending" || state === "earned";
   return (
-    <Card title={title ?? `${say(REFERRAL_WORDS.commission.commission, locale)} · ${commission.code}`}>
+    <Card
+      title={title ?? `${say(REFERRAL_WORDS.commission.commission, locale)} · ${commission.code}`}
+      description={null}
+    >
       <div className={styles.commission} aria-busy={pending || undefined}>
         <div className={styles.actions}>
           <StatusBadge tone={COMMISSION_TONE[state]}>{stateWords("commission", state, locale)}</StatusBadge>

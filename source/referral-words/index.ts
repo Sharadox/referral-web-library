@@ -56,6 +56,10 @@ export const REFERRAL_WORDS = {
   },
   code: {
     codes: { en: "Referral Codes", pt: "Códigos de Recomendação" },
+    codesText: {
+      en: "Codes that people share with friends. When a friend uses one and their work is paid, the code's owner earns a commission.",
+      pt: "Códigos que as pessoas partilham com amigos. Quando um amigo usa um e o seu trabalho é pago, o dono do código ganha uma comissão.",
+    },
     code: { en: "Referral Code", pt: "Código de Recomendação" },
     add: { en: "Add Code", pt: "Adicionar Código" },
     added: { en: "Code added.", pt: "Código adicionado." },
@@ -96,6 +100,10 @@ export const REFERRAL_WORDS = {
   },
   commission: {
     commissions: { en: "Commissions", pt: "Comissões" },
+    commissionsText: {
+      en: "What each code's owner earned for the work their friends paid for. Choose the ones to pay and pay them together.",
+      pt: "O que o dono de cada código ganhou pelo trabalho que os seus amigos pagaram. Escolha as que quer pagar e pague-as juntas.",
+    },
     commission: { en: "Commission", pt: "Comissão" },
     base: { en: "From {value}", pt: "Sobre {value}" },
     noCommissions: { en: "No Commissions", pt: "Sem Comissões" },
@@ -114,6 +122,10 @@ export const REFERRAL_WORDS = {
   },
   payout: {
     payouts: { en: "Payouts", pt: "Pagamentos de Comissões" },
+    payoutsText: {
+      en: "Commissions paid out together in one transfer, with the document that goes with it.",
+      pt: "Comissões pagas em conjunto numa só transferência, com o documento que a acompanha.",
+    },
     payout: { en: "Payout", pt: "Pagamento de Comissões" },
     cash: { en: "Cash", pt: "Dinheiro" },
     credit: { en: "Credit", pt: "Crédito" },
@@ -140,6 +152,10 @@ export const REFERRAL_WORDS = {
   },
   own: {
     title: { en: "Your Referrals", pt: "As Suas Recomendações" },
+    text: {
+      en: "Share your code with friends. When a friend uses it and their work is paid, you earn a commission.",
+      pt: "Partilhe o seu código com amigos. Quando um amigo o usa e o seu trabalho é pago, ganha uma comissão.",
+    },
     code: { en: "Your Code", pt: "O Seu Código" },
     link: { en: "Your Link", pt: "A Sua Ligação" },
     gives: { en: "It Gives", pt: "Oferece" },

@@ -46,7 +46,11 @@ function SectionView(properties: Shown) {
     </Button>
   );
   return (
-    <SectionFrame title={say(REFERRAL_WORDS.code.codes, locale)} action={add}>
+    <SectionFrame
+      title={say(REFERRAL_WORDS.code.codes, locale)}
+      description={say(REFERRAL_WORDS.code.codesText, locale)}
+      action={add}
+    >
       <div className={styles.section}>
         {adding && (
           <ReferralCodeForm

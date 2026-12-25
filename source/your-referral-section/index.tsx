@@ -178,7 +178,7 @@ function LoadedSummary({ locale, summary }: Pick<YourReferralSectionProperties, 
 export function YourReferralSection({ summary, ...properties }: YourReferralSectionProperties) {
   const { locale } = properties;
   return (
-    <Card title={say(REFERRAL_WORDS.own.title, locale)}>
+    <Card title={say(REFERRAL_WORDS.own.title, locale)} description={say(REFERRAL_WORDS.own.text, locale)}>
       <div className={styles.section}>
         <Suspense fallback={<SkeletonValue width="24ch" label={say(REFERRAL_WORDS.common.loading, locale)} />}>
           <LoadedCodes {...properties} />

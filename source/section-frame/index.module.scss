@@ -23,3 +23,15 @@
   font-weight: 600;
   overflow-wrap: anywhere;
 }
+/* The heading and the line under it saying what the section holds. */
+.heading {
+  @include column(2px);
+  flex: 1 1 24ch;
+  width: auto;
+  min-width: 0;
+}
+.description {
+  margin: 0;
+  color: $soft;
+  font-size: 14px;
+}
