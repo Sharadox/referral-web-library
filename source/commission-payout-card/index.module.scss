@@ -1,0 +1,29 @@
+@use "style/referral" as *;
+
+.payout {
+  @include column;
+  &[aria-busy="true"] {
+    opacity: 0.8;
+  }
+}
+.amount {
+  color: $text;
+  font-variant-numeric: tabular-nums;
+}
+.details {
+  @include details;
+}
+.note {
+  margin: 0;
+  color: $soft;
+}
+.actions {
+  @include row;
+}
+.form,
+.upload {
+  @include column;
+}
+.buttons {
+  @include row(flex-end);
+}

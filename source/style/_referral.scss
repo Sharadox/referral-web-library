@@ -1,0 +1,69 @@
+// The referral screens' look: the interface's custom properties (`InterfaceTheme`), with the same plain defaults, so an
+// application dresses these screens with the rest of its interface pieces.
+
+$text: var(--interface-text, #111111);
+$soft: var(--interface-text-soft, #5e5e5e);
+$line: var(--interface-line, #e5e5e5);
+$label-size: var(--interface-label-size, 12px);
+
+// A column of boxes, full width, starting at the left.
+@mixin column($gap: 12px) {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: $gap;
+  width: 100%;
+  text-align: start;
+}
+
+// A row of buttons or badges that wraps.
+@mixin row($justify: flex-start) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: $justify;
+  gap: 8px;
+}
+
+// Labels and their values, two columns: the labels' at most 40% of the width (wrapping beyond), the values' the rest;
+// a value's buttons keep their size and wrap under it when the line is full.
+@mixin details {
+  display: grid;
+  grid-template-columns: fit-content(40%) minmax(0, 1fr);
+  gap: 8px 16px;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  > div {
+    display: contents;
+  }
+  dt {
+    min-width: 0;
+    color: $soft;
+    font-size: $label-size;
+    overflow-wrap: break-word;
+  }
+  dd {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 8px;
+    min-width: 0;
+    margin: 0;
+    color: $text;
+    overflow-wrap: anywhere;
+    > :is(a, button) {
+      flex: none;
+      max-width: 100%;
+    }
+  }
+}
+
+// A list with no marks.
+@mixin plain-list($gap: 16px) {
+  @include column($gap);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}

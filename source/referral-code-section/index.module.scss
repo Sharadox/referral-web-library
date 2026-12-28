@@ -1,0 +1,8 @@
+@use "style/referral" as *;
+
+.section {
+  @include column(16px);
+}
+.list {
+  @include plain-list;
+}

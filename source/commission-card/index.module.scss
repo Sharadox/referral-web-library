@@ -1,0 +1,25 @@
+@use "style/referral" as *;
+
+.commission {
+  @include column(8px);
+  &[aria-busy="true"] {
+    opacity: 0.8;
+  }
+}
+.amount {
+  color: $text;
+  font-variant-numeric: tabular-nums;
+}
+.note {
+  margin: 0;
+  color: $soft;
+}
+.actions {
+  @include row;
+}
+.form {
+  @include column;
+}
+.buttons {
+  @include row(flex-end);
+}

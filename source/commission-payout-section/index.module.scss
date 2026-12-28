@@ -1,0 +1,5 @@
+@use "style/referral" as *;
+
+.list {
+  @include plain-list;
+}

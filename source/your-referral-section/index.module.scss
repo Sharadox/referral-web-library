@@ -1,0 +1,27 @@
+@use "style/referral" as *;
+
+.section {
+  @include column(24px);
+}
+.list {
+  @include plain-list;
+  > li + li {
+    padding-top: 16px;
+    border-top: 1px solid $line;
+  }
+}
+.details {
+  @include details;
+}
+.code {
+  color: $text;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+}
+.link {
+  font-family: var(--interface-font-mono, ui-monospace, monospace);
+  font-size: $label-size;
+}
+.amount {
+  font-variant-numeric: tabular-nums;
+}
