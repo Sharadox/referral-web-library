@@ -1,0 +1,4409 @@
+{
+  "name": "@sharadox/referral-web-library",
+  "description": "Referrals for web applications: referrers' codes, the discount a code gives, the commission it earns, and the commissions' payouts in cash or credit.",
+  "homepage": "https://sharadox.com/en/documentation/referral-web-library",
+  "install": "pnpm add @sharadox/referral-web-library",
+  "guide": "Referrals for web applications: referrers' codes, the discount a code gives the client it brings, the commission it\nearns the referrer, and the commissions' payouts in cash or credit, with the referrer's document.\n\n- **As generic as possible:** a code may arrive by link (`?referral=ANA2027`), typed as a coupon, or both; the client\n  gets a percentage or a fixed amount off, and the referrer earns a percentage or a fixed amount, each zero allowed. A\n  code may have a last day and a use limit. Nothing names a company: the company's rules are `ReferralOptions`\n  (currency, time zone, default terms, payout kinds, withholding, how uses are counted).\n- **Commissions** are made from a base (the work's total after every discount, without tax), stay pending until the\n  application earns them (the work is paid) and may be canceled with a reason. Each keeps the earning it was made with,\n  so changing a code later changes no commission already made.\n- **Payouts** group one referrer's earned commissions, paid in cash (with the withholding taken off, and only once the\n  referrer's document is set: a receipt, a green receipt, an invoice) or as credit. A paid payout never changes.\n- **Money** is `@sharadox/money-web-library`'s `Money` (whole minor units and a currency); percentages are basis\n  points (500 is 5%), rounded half up. Never a float.\n- **The Database rules:** Postgres tables built with `@sharadox/database-web-library`'s helpers: UUIDv7 ids, the audit\n  columns on every table, one table per type (a code's ways, a discount's and an earning's kind, a payout's kind),\n  presence tables for facts (disabled, earned, canceled, paid…), and triggers that refuse at commit what may not be\n  (a commission above its base, a payout that doesn't add up to its commissions, cash paid without a document).\n- **No other domain library:** referrers are party-web-library's Parties and documents file-web-library's files, named\n  by id only (`REFERRAL_OUTSIDE_REFERENCES`); the application composing them adds the foreign keys. Jobs, invoices,\n  credits and emails are the application's: every change calls the injected `onEvent` in its own transaction. Only\n  file-web-library's `FileLink` is imported (the document's link, which never prefetches the stored file).\n- **Agent-first:** every action is a declared operation (`createReferralOperations`) with zod schemas.\n- **Screens** in English and Portuguese, made of `@sharadox/interface-web-library`'s pieces: the staff's Referral\n  Codes, Commissions and Payouts sections, the referrer's Your Referrals, and the coupon field of a quotation page or a\n  contact form.\n- **Consent:** the code that arrived by link is remembered in a cookie only once the visitor has consented to the\n  category the site names, through `@sharadox/consent-web-library` (and forgotten when they withdraw it).\n\n## Configuration\n\nWhere the tables go is given to `migrateReferral`:\n\n| Option       | Default                       | Meaning                                                       |\n| ------------ | ----------------------------- | ------------------------------------------------------------- |\n| `schema`     | `platform`                    | The schema of the tables (made when missing)                  |\n| `actorTable` | `account.application_account` | Whoever acts, which the audit columns `created_by`… reference |\n\nGive the same options every time: the migrations are checksummed and recorded in `<schema>.referral_migration`. Who\nacts is the transaction setting `<schema>.actor` (account-web-library's `asActor` sets it); unset means a system job.\nThe functions run with the schema first in the connection's search path (`createDatabase({ schema: \"platform\" })`).\n\nThe functions take `ReferralOptions`:\n\n```ts\nconst options: ReferralOptions = {\n  currency: \"EUR\",\n  timeZone: \"Europe/Lisbon\",\n  // A new code's terms, unless told: both ways, 5% off, 5% earned.\n  defaults: { ways: [\"link\", \"coupon\"], discount: { basisPoints: 500 }, earning: { basisPoints: 500 } },\n  payoutKinds: [\"cash\", \"credit\"],\n  // Taken off cash payouts (a receipt's withholding); none unless told. Ask the accountant.\n  withholdingBasisPoints: 2300,\n  // How many referrals a code has made (the platform's job_referral rows): for use limits.\n  countUses: (transaction, referralCodeId) => countJobReferrals(transaction, referralCodeId),\n  onEvent: async (event, transaction) => {\n    /* commission-earned: tell the referrer; commission-payout-paid with credit: add the credit… */\n  },\n};\n```\n\n| Option                   | Meaning                                                                                                     |\n| ------------------------ | ----------------------------------------------------------------------------------------------------------- |\n| `currency`               | The company's currency: every amount is in it                                                               |\n| `timeZone`               | The company's time zone: \"today\" for last days and states                                                   |\n| `now`                    | The clock (tests)                                                                                           |\n| `defaults`               | A new code's ways, discount and earning (`DEFAULT_REFERRAL_TERMS` unless told: both ways, nothing, nothing) |\n| `payoutKinds`            | How payouts may pay (both unless told)                                                                      |\n| `withholdingBasisPoints` | What cash payouts withhold (0 unless told)                                                                  |\n| `countUses`              | How many referrals a code made; without it, a code with a use limit counts as used up                       |\n| `random`                 | The randomness of suggested codes (tests)                                                                   |\n| `onEvent`                | Told of every change, in the change's transaction                                                           |\n\n## The model\n\n| Thing         | Tables                                                                                                                                                                                   | States                                        |\n| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |\n| Referral code | `referral_code` (+ `_link`, `_coupon`: at least one; `_discount_percentage`/`_discount_amount`, `_earning_percentage`/`_earning_amount`: one each; `_expiry`, `_use_limit`, `_disabled`) | active, disabled, expired (past its last day) |\n| Commission    | `commission` (+ `_earning_percentage`/`_earning_amount`: the earning it was made with; `_earned`, `_canceled`)                                                                           | pending, earned, in-payout, paid, canceled    |\n| Payout        | `commission_payout` (+ `_cash` with withholding and net, or `_credit`; `_document`, `_paid`), `commission_payout_line` (one per commission)                                              | unpaid, paid                                  |\n\nA code is stored in capitals, unique whatever the case. `referral_code.referrer_party_id`,\n`commission_payout.referrer_party_id` and `commission_payout_document.file_id` name other libraries' things by id\n(`REFERRAL_OUTSIDE_REFERENCES`, each `restrict`).\n\nThe flow, as the application runs it:\n\n1. **Arrive:** a visitor comes by link (`ReferralLinkRemember` remembers the code, with consent) or types the code\n   (`ReferralCodeField`). The server checks it with `checkReferralCode` (`referral-code-check`): the way it arrived,\n   disabled, expired, used up, the client's own. The discount is `calculateReferralDiscount(code.discount, total)`.\n2. **Make the commission:** when the work is accepted, `createCommission(database, { referralCodeId, baseAmount })`\n   (none when it comes to zero); `updateCommission` recomputes it while pending if the total changes, and `adjustCommission` (`commission-adjust`) after a refund, earned too, until it is in a payout.\n3. **Earn it** when the work is paid: `earnCommission`; or cancel it (`cancelCommission`, with a reason).\n4. **Pay out** one referrer's earned commissions: `createCommissionPayout` (cash or credit), the referrer's document\n   (`setCommissionPayoutDocument`), then `payCommissionPayout`. An unpaid payout may be deleted, freeing its\n   commissions.\n\n## For the owner and the lawyer\n\n- **The referral cookie** is treated as needing consent (the site names the category) until the lawyer says it is\n  strictly necessary or not.\n- **Credit payouts:** how a credit is taxed and invoiced (a discount on the next invoice or a separate document).\n- **Cash payouts:** which document a referrer gives (receipt, green receipt, invoice) and the withholding rate, by\n  the referrer's situation; the library takes one rate in options.",
+  "modules": [
+    {
+      "name": "commission-adjust",
+      "summary": "",
+      "exports": [
+        {
+          "name": "adjustCommission",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/commission-adjust",
+          "signatures": [
+            "adjustCommission(database: Kysely<ReferralDatabase>, properties: { commissionId: string; baseAmount: Money }, options: ReferralOptions): Promise<Commission>"
+          ],
+          "summary": "Recomputes a commission on a new base after the work's money moved back (a refund): pending or already earned,\nwith the earning it was made with, its state kept; it may become zero. Once in a payout or paid it stays (the\npayout is deleted first, or the difference settled by hand), as does a canceled one. Tells the application\n`commission-updated` when the amount changed. Refusals: `commission-missing`, `amount-invalid`,\n`commission-in-payout`, `payout-paid`, `commission-canceled`.",
+          "examples": [
+            "await adjustCommission(database, { commissionId, baseAmount: createMoney(60_000, \"EUR\") }, options);"
+          ],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "commission-cancel",
+      "summary": "",
+      "exports": [
+        {
+          "name": "cancelCommission",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/commission-cancel",
+          "signatures": [
+            "cancelCommission(database: Kysely<ReferralDatabase>, properties: { commissionId: string; reason: string }, options: ReferralOptions): Promise<Commission>"
+          ],
+          "summary": "Cancels a commission, with why (the work was canceled, or refunded beyond what was earned): pending or earned, it\nwill never be paid. One in a payout is refused: delete the unpaid payout first; a paid one stays paid. Canceling a\ncanceled commission changes nothing. Tells the application `commission-canceled`. Refusals: `reason-invalid`,\n`commission-missing`, `commission-in-payout`.",
+          "examples": [
+            "await cancelCommission(database, { commissionId, reason: \"The job was canceled.\" }, options);"
+          ],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "commission-card",
+      "summary": "",
+      "exports": [
+        {
+          "name": "CommissionCard",
+          "kind": "component",
+          "import": "@sharadox/referral-web-library/commission-card",
+          "signatures": ["CommissionCard(properties: CommissionCardProperties): Element"],
+          "summary": "One commission on a card: its state, amount, the base it was taken from and the earning it was made with, its\nreferrer when named; for staff, a Select checkbox while earned (for a payout) and Cancel Commission (with a reason,\nwhile pending or earned), shown when their handlers are given. Canceling shows at once with a loader and goes back if\nthe server refuses; every result shows a notification.",
+          "examples": [
+            "<CommissionCard locale=\"pt\" commission={commission} title=\"Trabalho 1024\" onCancel={(reason) => cancel(commission.id, reason)} />"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "CommissionCardProperties",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/commission-card/type",
+          "signatures": ["interface CommissionCardProperties"],
+          "summary": "",
+          "examples": [],
+          "members": [
+            {
+              "name": "locale",
+              "type": "ReferralLocale",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "commission",
+              "type": "Commission",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "title",
+              "type": "string",
+              "optional": true,
+              "summary": "A title (\"Job 1024\"); \"Commission · <code>\" unless told.",
+              "default": ""
+            },
+            {
+              "name": "referrerName",
+              "type": "string",
+              "optional": true,
+              "summary": "The referrer's name, when commissions of several referrers are listed.",
+              "default": ""
+            },
+            {
+              "name": "selected",
+              "type": "boolean",
+              "optional": true,
+              "summary": "Selection for a payout (staff): shown for earned commissions when `onSelect` is given.",
+              "default": ""
+            },
+            {
+              "name": "selectable",
+              "type": "boolean",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "onSelect",
+              "type": "(selected: boolean) => void",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "onCancel",
+              "type": "(reason: string) => Promise<ScreenAnswer>",
+              "optional": true,
+              "summary": "Cancel Commission (staff), with a reason: shown for pending and earned ones when given.",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "commission-create",
+      "summary": "",
+      "exports": [
+        {
+          "name": "createCommission",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/commission-create",
+          "signatures": [
+            "createCommission(database: Kysely<ReferralDatabase>, properties: CommissionCreateInput, options: ReferralOptions): Promise<Commission | null>"
+          ],
+          "summary": "Makes a referral's commission, pending until earned: the code's earning now (kept on the commission, so later\nchanges to the code don't move it) applied to the base. An earning of zero makes none: answers null, and the\nreferral stays recorded by the application. Tells the application `commission-created`. Refusals:\n`referral-code-missing`, `amount-invalid`.",
+          "examples": [
+            "const commission = await createCommission(database, { referralCodeId, baseAmount: createMoney(68_376, \"EUR\") }, options);\n// 5%: 34,19 €; link it to the job (the platform's job_commission)"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "CommissionCreateInput",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/commission-create/type",
+          "signatures": ["interface CommissionCreateInput"],
+          "summary": "A referral's commission to make: the code that referred, and the base its earning is taken from.",
+          "examples": [],
+          "members": [
+            {
+              "name": "referralCodeId",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "baseAmount",
+              "type": "Money",
+              "optional": false,
+              "summary": "The work's total after every discount (the referral's included), without tax.",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "commission-earn",
+      "summary": "",
+      "exports": [
+        {
+          "name": "earnCommission",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/commission-earn",
+          "signatures": [
+            "earnCommission(database: Kysely<ReferralDatabase>, properties: { commissionId: string }, options: ReferralOptions): Promise<Commission>"
+          ],
+          "summary": "Earns a pending commission: the work reached the company's moment (paid in full, or delivered). Its amount is then\nfixed and it may be paid out. Earning an earned commission changes nothing (a webhook may come twice). Tells the\napplication `commission-earned` (to send \"You Earned a Commission\"). Refusals: `commission-missing`,\n`commission-canceled`.",
+          "examples": ["await earnCommission(transaction, { commissionId }, options);"],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "commission-list",
+      "summary": "",
+      "exports": [
+        {
+          "name": "listCommissions",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/commission-list",
+          "signatures": [
+            "listCommissions(database: Kysely<ReferralDatabase>, properties: CommissionListInput, options: Pick<ReferralOptions, \"currency\">): Promise<Page<Commission>>"
+          ],
+          "summary": "One page of commissions, newest first: a referrer's, a code's, a payout's, some by id (a job's, for the\napplication), in a state, at most `limit` (100), after `cursor`. Throws interface-web-library's `PageInputError` for\na wrong limit or cursor.",
+          "examples": [
+            "const earned = await listCommissions(database, { referrerPartyId, state: \"earned\" }, options); // ready to pay out"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "CommissionListInput",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/commission-list/type",
+          "signatures": ["interface CommissionListInput extends PageInput"],
+          "summary": "Which commissions to list: a referrer's, a code's, a payout's, some by id, in a state; a page at a time.",
+          "examples": [],
+          "members": [
+            {
+              "name": "referrerPartyId",
+              "type": "string",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "referralCodeId",
+              "type": "string",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "commissionPayoutId",
+              "type": "string",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "commissionIds",
+              "type": "readonly string[]",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "state",
+              "type": "CommissionState",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "commission-payout-card",
+      "summary": "",
+      "exports": [
+        {
+          "name": "CommissionPayoutCard",
+          "kind": "component",
+          "import": "@sharadox/referral-web-library/commission-payout-card",
+          "signatures": ["CommissionPayoutCard(properties: CommissionPayoutCardProperties): Element"],
+          "summary": "One payout on a card: its state, total, how it pays (cash with what is withheld and paid out, or credit), the\nreferrer's document (its number, and Open Document when its address is given) and its referrer when named; for\nstaff, while unpaid, Set Document (the number, and the file through the application's upload), Mark Paid (cash only\nonce the document is set) and Delete Payout, shown when their handlers are given. A change shows at once with a\nloader and goes back if the server refuses; every result shows a notification.",
+          "examples": [
+            "<CommissionPayoutCard locale=\"pt\" payout={payout} renderDocumentUpload={(uploaded) => <FileDrop … onUploaded={(file) => uploaded(file.id)} />} onDocumentSet={set} onPay={pay} />"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "CommissionPayoutCardProperties",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/commission-payout-card/type",
+          "signatures": ["interface CommissionPayoutCardProperties"],
+          "summary": "",
+          "examples": [],
+          "members": [
+            {
+              "name": "locale",
+              "type": "ReferralLocale",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "payout",
+              "type": "CommissionPayout",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "title",
+              "type": "string",
+              "optional": true,
+              "summary": "A title; \"Payout\" unless told.",
+              "default": ""
+            },
+            {
+              "name": "referrerName",
+              "type": "string",
+              "optional": true,
+              "summary": "The referrer's name, when several referrers' payouts are listed.",
+              "default": ""
+            },
+            {
+              "name": "documentAddress",
+              "type": "string",
+              "optional": true,
+              "summary": "Where the document's file opens (the application's `/file/<id>.pdf`), when there is one; its link never prefetches.",
+              "default": ""
+            },
+            {
+              "name": "renderDocumentUpload",
+              "type": "(uploaded: (fileId: string) => void) => ReactNode",
+              "optional": true,
+              "summary": "The document file's upload (the application's file-web-library `FileDrop`), inside Set Document: call `uploaded`\nwith the stored file's id.",
+              "default": ""
+            },
+            {
+              "name": "onDocumentSet",
+              "type": "(document: { documentNumber: string; fileId: string }) => Promise<ScreenAnswer>",
+              "optional": true,
+              "summary": "Staff actions, each shown when given (and while the payout is unpaid).",
+              "default": ""
+            },
+            {
+              "name": "onPay",
+              "type": "() => Promise<ScreenAnswer>",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "onDelete",
+              "type": "() => Promise<ScreenAnswer>",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "commission-payout-create",
+      "summary": "",
+      "exports": [
+        {
+          "name": "createCommissionPayout",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/commission-payout-create",
+          "signatures": [
+            "createCommissionPayout(database: Kysely<ReferralDatabase>, properties: CommissionPayoutCreateInput, options: ReferralOptions): Promise<CommissionPayout>"
+          ],
+          "summary": "Gathers a referrer's earned commissions into one unpaid payout: in `cash` (the company's withholding rate taken from\nthe total and recorded; paid once the referrer's document is set) or as `credit` (spent on the referrer's own work:\nthe application records it as a payment by credit). Tells the application `commission-payout-created`. Refusals:\n`commissions-invalid` (none, more than 100, or one twice), `payout-kind-refused` (the company doesn't pay that way),\n`commission-missing`, `commission-other-referrer`, `commission-canceled`, `commission-in-payout` (also once paid),\n`commission-not-earned`.",
+          "examples": [
+            "const payout = await createCommissionPayout(database, { referrerPartyId, commissionIds, kind: \"cash\" }, options);\n// 34,19 € with 23% withheld: 7,86 €, 26,33 € net"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "CommissionPayoutCreateInput",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/commission-payout-create/type",
+          "signatures": ["interface CommissionPayoutCreateInput"],
+          "summary": "A payout to make: whose, which earned commissions, and how it pays.",
+          "examples": [],
+          "members": [
+            {
+              "name": "referrerPartyId",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "commissionIds",
+              "type": "readonly string[]",
+              "optional": false,
+              "summary": "1 to 100 earned commissions of the referrer, each once.",
+              "default": ""
+            },
+            {
+              "name": "kind",
+              "type": "CommissionPayoutKind",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "commission-payout-delete",
+      "summary": "",
+      "exports": [
+        {
+          "name": "deleteCommissionPayout",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/commission-payout-delete",
+          "signatures": [
+            "deleteCommissionPayout(database: Kysely<ReferralDatabase>, properties: { commissionPayoutId: string }, options: ReferralOptions): Promise<CommissionPayout>"
+          ],
+          "summary": "Deletes an unpaid payout (made by mistake): its commissions are earned and free again, and its document row goes\n(the document's file is the application's to delete: it is in the answer). Tells the application\n`commission-payout-deleted` first, while the payout is still there to read. Refusals: `commission-payout-missing`,\n`payout-paid`.",
+          "examples": [
+            "const deleted = await deleteCommissionPayout(database, { commissionPayoutId }, options);\nif (deleted.document) await deleteFile(deleted.document.fileId);"
+          ],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "commission-payout-document-set",
+      "summary": "",
+      "exports": [
+        {
+          "name": "setCommissionPayoutDocument",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/commission-payout-document-set",
+          "signatures": [
+            "setCommissionPayoutDocument(database: Kysely<ReferralDatabase>, properties: CommissionPayoutDocumentSetInput, options: ReferralOptions): Promise<CommissionPayout>"
+          ],
+          "summary": "Sets (or replaces) the referrer's document on an unpaid payout: its number and its file. Cash needs it before it is\npaid; credit may carry one too. When a document is replaced, deleting the old file is the application's work: read\nthe payout first for the old file's id (the database keeps a file while a payout names it). Tells the application\n`commission-payout-document-set`. Refusals: `document-number-invalid`, `commission-payout-missing`, `payout-paid`.",
+          "examples": [
+            "await setCommissionPayoutDocument(database, { commissionPayoutId, documentNumber: \"FR ATSIRE01FR/12\", fileId }, options);"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "CommissionPayoutDocumentSetInput",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/commission-payout-document-set/type",
+          "signatures": ["interface CommissionPayoutDocumentSetInput"],
+          "summary": "The referrer's document for a payout.",
+          "examples": [],
+          "members": [
+            {
+              "name": "commissionPayoutId",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "documentNumber",
+              "type": "string",
+              "optional": false,
+              "summary": "The number of their invoice-receipt (an ato isolado or a recibo verde), 1 to 100 characters.",
+              "default": ""
+            },
+            {
+              "name": "fileId",
+              "type": "string",
+              "optional": false,
+              "summary": "Its file (file-web-library's, uploaded first).",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "commission-payout-list",
+      "summary": "",
+      "exports": [
+        {
+          "name": "listCommissionPayouts",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/commission-payout-list",
+          "signatures": [
+            "listCommissionPayouts(database: Kysely<ReferralDatabase>, properties: CommissionPayoutListInput, options: Pick<ReferralOptions, \"currency\">): Promise<Page<CommissionPayout>>"
+          ],
+          "summary": "One page of payouts, newest first: a referrer's, of a kind, in a state, at most `limit` (100), after `cursor`. Throws\ninterface-web-library's `PageInputError` for a wrong limit or cursor.",
+          "examples": ["const unpaid = await listCommissionPayouts(database, { state: \"unpaid\" }, options);"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "CommissionPayoutListInput",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/commission-payout-list/type",
+          "signatures": ["interface CommissionPayoutListInput extends PageInput"],
+          "summary": "Which payouts to list: a referrer's, of a kind, in a state; a page at a time.",
+          "examples": [],
+          "members": [
+            {
+              "name": "referrerPartyId",
+              "type": "string",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "kind",
+              "type": "CommissionPayoutKind",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "state",
+              "type": "CommissionPayoutState",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "commission-payout-pay",
+      "summary": "",
+      "exports": [
+        {
+          "name": "payCommissionPayout",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/commission-payout-pay",
+          "signatures": [
+            "payCommissionPayout(database: Kysely<ReferralDatabase>, properties: { commissionPayoutId: string }, options: ReferralOptions): Promise<CommissionPayout>"
+          ],
+          "summary": "Marks a payout paid: the cash net of withholding was transferred (it needs the referrer's document first), or the\ncredit is now the referrer's to spend. From then on it never changes. Tells the application\n`commission-payout-paid` (to send \"Commission Paid\", and, for credit, to make the credit spendable). Refusals:\n`commission-payout-missing`, `payout-paid`, `payout-document-missing`.",
+          "examples": ["await payCommissionPayout(database, { commissionPayoutId }, options);"],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "commission-payout-query",
+      "summary": "",
+      "exports": [
+        {
+          "name": "commissionPayoutState",
+          "kind": "constant",
+          "import": "@sharadox/referral-web-library/commission-payout-query",
+          "signatures": ["commissionPayoutState: RawBuilder<CommissionPayoutState>"],
+          "summary": "The payout's state: paid, or unpaid.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "selectCommissionPayouts",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/commission-payout-query",
+          "signatures": [
+            "selectCommissionPayouts(database: Kysely<ReferralDatabase>): SelectQueryBuilder<ReferralDatabase, \"commission_payout\", { id: string; amount: string | number | bigint; referrerPartyId: string; withholdingAmount: string | n…"
+          ],
+          "summary": "The query every payout read starts from, as `CommissionPayoutRow`s, to filter and order further.",
+          "examples": [
+            "const rows = await selectCommissionPayouts(database).where(\"commission_payout.id\", \"=\", id).execute();"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "toCommissionPayout",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/commission-payout-query",
+          "signatures": ["toCommissionPayout(row: CommissionPayoutRow, currency: string): CommissionPayout"],
+          "summary": "A row of `selectCommissionPayouts` as a `CommissionPayout` in the company's currency.",
+          "examples": ["const payout = toCommissionPayout(row, \"EUR\");"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "lockCommissionPayout",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/commission-payout-query",
+          "signatures": [
+            "lockCommissionPayout(transaction: Kysely<ReferralDatabase>, id: string, options: Pick<ReferralOptions, \"currency\">): Promise<CommissionPayout>"
+          ],
+          "summary": "Locks a payout for the rest of the transaction and reads it. Refuses `commission-payout-missing`.",
+          "examples": ["const payout = await lockCommissionPayout(transaction, id, options);"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "CommissionPayoutRow",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/commission-payout-query/type",
+          "signatures": ["interface CommissionPayoutRow"],
+          "summary": "A payout as `selectCommissionPayouts` reads it, before `toCommissionPayout`.",
+          "examples": [],
+          "members": [
+            {
+              "name": "id",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "referrerPartyId",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "amount",
+              "type": "string | number | bigint",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "withholdingAmount",
+              "type": "string | number | bigint | null",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "documentNumber",
+              "type": "string | null",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "fileId",
+              "type": "string | null",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "state",
+              "type": "CommissionPayoutState",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "commissionIds",
+              "type": "string[]",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "createdAt",
+              "type": "Date",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "paidAt",
+              "type": "Date | null",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "commission-payout-read",
+      "summary": "",
+      "exports": [
+        {
+          "name": "readCommissionPayout",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/commission-payout-read",
+          "signatures": [
+            "readCommissionPayout(database: Kysely<ReferralDatabase>, properties: { commissionPayoutId: string }, options: Pick<ReferralOptions, \"currency\">): Promise<CommissionPayout>"
+          ],
+          "summary": "Reads one payout. Refuses `commission-payout-missing`.",
+          "examples": ["const payout = await readCommissionPayout(database, { commissionPayoutId }, options);"],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "commission-payout-section",
+      "summary": "",
+      "exports": [
+        {
+          "name": "CommissionPayoutSection",
+          "kind": "component",
+          "import": "@sharadox/referral-web-library/commission-payout-section",
+          "signatures": ["CommissionPayoutSection(properties: CommissionPayoutSectionProperties): Element"],
+          "summary": "The Payouts section: one `CommissionPayoutCard` per payout, with the staff actions given (Set Document, Mark Paid,\nDelete Payout) or none for the referrer's own page. While the payouts are on their way, a skeleton.",
+          "examples": [
+            "<CommissionPayoutSection locale=\"pt\" payouts={list()} renderDocumentUpload={upload} onDocumentSet={set} onPay={pay} onDelete={remove} />"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "CommissionPayoutSectionProperties",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/commission-payout-section/type",
+          "signatures": ["interface CommissionPayoutSectionProperties"],
+          "summary": "",
+          "examples": [],
+          "members": [
+            {
+              "name": "locale",
+              "type": "ReferralLocale",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "payouts",
+              "type": "readonly CommissionPayout[] | Promise<readonly CommissionPayout[]>",
+              "optional": false,
+              "summary": "The payouts, or their promise (the section shows at once, its values streaming in).",
+              "default": ""
+            },
+            {
+              "name": "payoutTitle",
+              "type": "(payout: CommissionPayout) => string",
+              "optional": true,
+              "summary": "Each payout's title; \"Payout\" unless told.",
+              "default": ""
+            },
+            {
+              "name": "referrerName",
+              "type": "(payout: CommissionPayout) => string",
+              "optional": true,
+              "summary": "Each payout's referrer's name, when several referrers' are listed.",
+              "default": ""
+            },
+            {
+              "name": "documentAddress",
+              "type": "(payout: CommissionPayout) => string | undefined",
+              "optional": true,
+              "summary": "Where each payout's document opens.",
+              "default": ""
+            },
+            {
+              "name": "renderDocumentUpload",
+              "type": "(payout: CommissionPayout, uploaded: (fileId: string) => void) => ReactNode",
+              "optional": true,
+              "summary": "Each payout's document upload (see `CommissionPayoutCard`).",
+              "default": ""
+            },
+            {
+              "name": "onDocumentSet",
+              "type": "(payout: CommissionPayout, document: { documentNumber: string; fileId: string }) => Promise<ScreenAnswer>",
+              "optional": true,
+              "summary": "Staff actions, each shown when given.",
+              "default": ""
+            },
+            {
+              "name": "onPay",
+              "type": "(payout: CommissionPayout) => Promise<ScreenAnswer>",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "onDelete",
+              "type": "(payout: CommissionPayout) => Promise<ScreenAnswer>",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "hideTitle",
+              "type": "boolean",
+              "optional": true,
+              "summary": "Draws the section without its own heading, for a page whose section heading already says it.",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "commission-query",
+      "summary": "",
+      "exports": [
+        {
+          "name": "commissionState",
+          "kind": "constant",
+          "import": "@sharadox/referral-web-library/commission-query",
+          "signatures": ["commissionState: RawBuilder<CommissionState>"],
+          "summary": "The commission's state: canceled, paid (in a paid payout), in a payout, earned, or pending.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "selectCommissions",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/commission-query",
+          "signatures": [
+            "selectCommissions(database: Kysely<ReferralDatabase>): SelectQueryBuilder<ReferralDatabase, \"referral_code\" | \"commission\", { code: string; amount: string | number | bigint; id: string; referralCodeId: string; refer…"
+          ],
+          "summary": "The query every commission read starts from, as `CommissionRow`s, to filter and order further.",
+          "examples": ["const rows = await selectCommissions(database).where(\"commission.id\", \"=\", id).execute();"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "toCommission",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/commission-query",
+          "signatures": ["toCommission(row: CommissionRow, currency: string): Commission"],
+          "summary": "A row of `selectCommissions` as a `Commission` in the company's currency.",
+          "examples": ["const commission = toCommission(row, \"EUR\");"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "readCommissionsById",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/commission-query",
+          "signatures": [
+            "readCommissionsById(database: Kysely<ReferralDatabase>, ids: readonly string[], options: Pick<ReferralOptions, \"currency\">): Promise<Commission[]>"
+          ],
+          "summary": "Reads commissions by id, in the order asked (missing ones left out).",
+          "examples": ["const [commission] = await readCommissionsById(database, [id], options);"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "lockCommissions",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/commission-query",
+          "signatures": [
+            "lockCommissions(transaction: Kysely<ReferralDatabase>, ids: readonly string[], options: Pick<ReferralOptions, \"currency\">): Promise<Commission[]>"
+          ],
+          "summary": "Locks commissions for the rest of the transaction (in id order, so two callers never wait on each other) and reads\nthem in the order asked. Refuses `commission-missing` when one isn't there.",
+          "examples": ["const [commission] = await lockCommissions(transaction, [id], options);"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "CommissionRow",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/commission-query/type",
+          "signatures": ["interface CommissionRow"],
+          "summary": "A commission as `selectCommissions` reads it, before `toCommission`.",
+          "examples": [],
+          "members": [
+            {
+              "name": "id",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "referralCodeId",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "referrerPartyId",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "code",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "earningBasisPoints",
+              "type": "number | null",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "earningAmount",
+              "type": "string | number | bigint | null",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "baseAmount",
+              "type": "string | number | bigint",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "amount",
+              "type": "string | number | bigint",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "state",
+              "type": "CommissionState",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "commissionPayoutId",
+              "type": "string | null",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "createdAt",
+              "type": "Date",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "earnedAt",
+              "type": "Date | null",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "canceledAt",
+              "type": "Date | null",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "canceledReason",
+              "type": "string | null",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "commission-read",
+      "summary": "",
+      "exports": [
+        {
+          "name": "readCommission",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/commission-read",
+          "signatures": [
+            "readCommission(database: Kysely<ReferralDatabase>, properties: { commissionId: string }, options: Pick<ReferralOptions, \"currency\">): Promise<Commission>"
+          ],
+          "summary": "Reads one commission. Refuses `commission-missing`.",
+          "examples": ["const commission = await readCommission(database, { commissionId }, options);"],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "commission-recompute",
+      "summary": "",
+      "exports": [
+        {
+          "name": "recomputeCommission",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/commission-recompute",
+          "signatures": [
+            "recomputeCommission(transaction: Kysely<ReferralDatabase>, commission: Commission, base: Money, options: ReferralOptions): Promise<Commission>"
+          ],
+          "summary": "Inside the caller's transaction, a commission locked there gets its amount again on a new base (checked already),\nwith the earning it was made with; tells the application `commission-updated` when the amount or base changed and\nanswers the commission as it is now. The callers decide which states may change (`updateCommission`,\n`adjustCommission`).",
+          "examples": [
+            "const [commission] = await lockCommissions(transaction, [commissionId], options);\nawait recomputeCommission(transaction, commission!, base, options);"
+          ],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "commission-section",
+      "summary": "",
+      "exports": [
+        {
+          "name": "CommissionSection",
+          "kind": "component",
+          "import": "@sharadox/referral-web-library/commission-section",
+          "signatures": ["CommissionSection(properties: CommissionSectionProperties): Element"],
+          "summary": "The Commissions section (staff): one `CommissionCard` per commission, newest first as listed; earned ones can be\nselected (one referrer's at a time) and paid together with Pay Selected, in cash or as credit as the company allows,\nand pending or earned ones canceled with a reason. The commissions paid out show so at once, and go back if the\nserver refuses; every result shows a notification. While the commissions are on their way, a skeleton.",
+          "examples": [
+            "<CommissionSection locale=\"pt\" commissions={list()} payoutKinds={[\"cash\", \"credit\"]} onPayoutCreate={payout} onCancel={cancel} />"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "CommissionSectionProperties",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/commission-section/type",
+          "signatures": ["interface CommissionSectionProperties"],
+          "summary": "",
+          "examples": [],
+          "members": [
+            {
+              "name": "locale",
+              "type": "ReferralLocale",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "commissions",
+              "type": "readonly Commission[] | Promise<readonly Commission[]>",
+              "optional": false,
+              "summary": "The commissions, or their promise (the section shows at once, its values streaming in).",
+              "default": ""
+            },
+            {
+              "name": "commissionTitle",
+              "type": "(commission: Commission) => string",
+              "optional": true,
+              "summary": "Each commission's title (\"Job 1024\").",
+              "default": ""
+            },
+            {
+              "name": "referrerName",
+              "type": "(commission: Commission) => string",
+              "optional": true,
+              "summary": "Each commission's referrer's name, when several referrers' are listed.",
+              "default": ""
+            },
+            {
+              "name": "payoutKinds",
+              "type": "readonly CommissionPayoutKind[]",
+              "optional": true,
+              "summary": "How payouts may pay (the company's; both unless told).",
+              "default": ""
+            },
+            {
+              "name": "onPayoutCreate",
+              "type": "(commissionIds: string[], kind: CommissionPayoutKind) => Promise<ScreenAnswer>",
+              "optional": true,
+              "summary": "Staff actions, each shown when given.",
+              "default": ""
+            },
+            {
+              "name": "onCancel",
+              "type": "(commission: Commission, reason: string) => Promise<ScreenAnswer>",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "hideTitle",
+              "type": "boolean",
+              "optional": true,
+              "summary": "Draws the section without its own heading, for a page whose section heading already says it.",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "commission-update",
+      "summary": "",
+      "exports": [
+        {
+          "name": "updateCommission",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/commission-update",
+          "signatures": [
+            "updateCommission(database: Kysely<ReferralDatabase>, properties: { commissionId: string; baseAmount: Money }, options: ReferralOptions): Promise<Commission>"
+          ],
+          "summary": "Recomputes a pending commission on a new base (a change order moved the work's total), with the earning it was\nmade with; it may become zero, and grow again. Once earned or canceled it stays (a refund after earning is\n`adjustCommission`'s). Tells the application `commission-updated` when the amount changed. Refusals:\n`commission-missing`, `amount-invalid`, `commission-earned` (also once in a payout or paid), `commission-canceled`.",
+          "examples": [
+            "await updateCommission(database, { commissionId, baseAmount: createMoney(75_000, \"EUR\") }, options);"
+          ],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "referral",
+      "summary": "",
+      "exports": [
+        {
+          "name": "REFERRAL_WAYS",
+          "kind": "constant",
+          "import": "@sharadox/referral-web-library/referral",
+          "signatures": ["REFERRAL_WAYS: readonly [\"link\", \"coupon\"]"],
+          "summary": "Every way a code may arrive, in their order.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "REFERRAL_ARRIVALS",
+          "kind": "constant",
+          "import": "@sharadox/referral-web-library/referral",
+          "signatures": ["REFERRAL_ARRIVALS: readonly [\"link\", \"coupon\", \"manual\"]"],
+          "summary": "Every way a referral may have arrived.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "REFERRAL_CODE_STATES",
+          "kind": "constant",
+          "import": "@sharadox/referral-web-library/referral",
+          "signatures": ["REFERRAL_CODE_STATES: readonly [\"active\", \"disabled\", \"expired\"]"],
+          "summary": "Every state of a code.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "COMMISSION_STATES",
+          "kind": "constant",
+          "import": "@sharadox/referral-web-library/referral",
+          "signatures": [
+            "COMMISSION_STATES: readonly [\"pending\", \"earned\", \"in-payout\", \"paid\", \"canceled\"]"
+          ],
+          "summary": "Every state of a commission, in the order of its life.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "COMMISSION_PAYOUT_KINDS",
+          "kind": "constant",
+          "import": "@sharadox/referral-web-library/referral",
+          "signatures": ["COMMISSION_PAYOUT_KINDS: readonly [\"cash\", \"credit\"]"],
+          "summary": "Every way a payout may pay.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "COMMISSION_PAYOUT_STATES",
+          "kind": "constant",
+          "import": "@sharadox/referral-web-library/referral",
+          "signatures": ["COMMISSION_PAYOUT_STATES: readonly [\"unpaid\", \"paid\"]"],
+          "summary": "Every state of a payout.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "DEFAULT_REFERRAL_TERMS",
+          "kind": "constant",
+          "import": "@sharadox/referral-web-library/referral",
+          "signatures": ["DEFAULT_REFERRAL_TERMS: ReferralTerms"],
+          "summary": "A new code's terms when the company says nothing: both ways, and nothing given or earned (zero is a value). A company\nsets its own in `ReferralOptions.defaults`.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "REFERRAL_CODE_MINIMUM_LENGTH",
+          "kind": "constant",
+          "import": "@sharadox/referral-web-library/referral",
+          "signatures": ["REFERRAL_CODE_MINIMUM_LENGTH: 4"],
+          "summary": "The shortest and the longest code.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "REFERRAL_CODE_MAXIMUM_LENGTH",
+          "kind": "constant",
+          "import": "@sharadox/referral-web-library/referral",
+          "signatures": ["REFERRAL_CODE_MAXIMUM_LENGTH: 20"],
+          "summary": "",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "REASON_MAXIMUM_LENGTH",
+          "kind": "constant",
+          "import": "@sharadox/referral-web-library/referral",
+          "signatures": ["REASON_MAXIMUM_LENGTH: 2000"],
+          "summary": "The longest reason (a commission canceled).",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "DOCUMENT_NUMBER_MAXIMUM_LENGTH",
+          "kind": "constant",
+          "import": "@sharadox/referral-web-library/referral",
+          "signatures": ["DOCUMENT_NUMBER_MAXIMUM_LENGTH: 100"],
+          "summary": "The longest number of a referrer's document.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "REFERRAL_LINK_PARAMETER",
+          "kind": "constant",
+          "import": "@sharadox/referral-web-library/referral",
+          "signatures": ["REFERRAL_LINK_PARAMETER: \"referral\""],
+          "summary": "The address parameter carrying a code unless the company says otherwise (`?referral=ANA2027`).",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "ReferralWay",
+          "kind": "type",
+          "import": "@sharadox/referral-web-library/referral/type",
+          "signatures": ["type ReferralWay = \"link\" | \"coupon\""],
+          "summary": "How a code may reach the company: `link` (an address carrying it, remembered for the visitor) or `coupon` (typed by\nthe client). A code allows one or both.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "ReferralArrival",
+          "kind": "type",
+          "import": "@sharadox/referral-web-library/referral/type",
+          "signatures": ["type ReferralArrival = ReferralWay | \"manual\""],
+          "summary": "How a code reached one referral: by a `link`, typed as a `coupon`, or set by staff (`manual`, any code's way).",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "ReferralValue",
+          "kind": "type",
+          "import": "@sharadox/referral-web-library/referral/type",
+          "signatures": ["type ReferralValue = { basisPoints: number } | { amount: Money }"],
+          "summary": "What a code gives the arriving client, or earns its referrer: a percentage in basis points (0–10,000: 500 is 5%), or a\nfixed amount (zero or more). Zero is a value, not an absence: a code always says what it gives and earns.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "ReferralTerms",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/referral/type",
+          "signatures": ["interface ReferralTerms"],
+          "summary": "What a code gives, earns and allows, as a new code starts unless told otherwise.",
+          "examples": [],
+          "members": [
+            {
+              "name": "ways",
+              "type": "readonly ReferralWay[]",
+              "optional": false,
+              "summary": "At least one.",
+              "default": ""
+            },
+            {
+              "name": "discount",
+              "type": "ReferralValue",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "earning",
+              "type": "ReferralValue",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "ReferralCodeState",
+          "kind": "type",
+          "import": "@sharadox/referral-web-library/referral/type",
+          "signatures": ["type ReferralCodeState = \"active\" | \"disabled\" | \"expired\""],
+          "summary": "Where a code stands: `active`, `disabled` by staff, or `expired` (its last day is before today).",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "ReferralCode",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/referral/type",
+          "signatures": ["interface ReferralCode"],
+          "summary": "A referrer's code.",
+          "examples": [],
+          "members": [
+            {
+              "name": "id",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "referrerPartyId",
+              "type": "string",
+              "optional": false,
+              "summary": "The Party who refers (party-web-library's).",
+              "default": ""
+            },
+            {
+              "name": "code",
+              "type": "string",
+              "optional": false,
+              "summary": "Capitals and digits, 4 to 20 (`ANA2027`); matched whatever the case it is typed in.",
+              "default": ""
+            },
+            {
+              "name": "ways",
+              "type": "ReferralWay[]",
+              "optional": false,
+              "summary": "In the order `link`, `coupon`.",
+              "default": ""
+            },
+            {
+              "name": "discount",
+              "type": "ReferralValue",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "earning",
+              "type": "ReferralValue",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "expiryDate",
+              "type": "string | null",
+              "optional": false,
+              "summary": "The last day it may be used (`yyyy-mm-dd`, the company's time zone), or none.",
+              "default": ""
+            },
+            {
+              "name": "useLimit",
+              "type": "number | null",
+              "optional": false,
+              "summary": "How many referrals it may make (none: unlimited).",
+              "default": ""
+            },
+            {
+              "name": "state",
+              "type": "ReferralCodeState",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "createdAt",
+              "type": "Date",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "disabledAt",
+              "type": "Date | null",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "CommissionState",
+          "kind": "type",
+          "import": "@sharadox/referral-web-library/referral/type",
+          "signatures": ["type CommissionState = \"pending\" | \"earned\" | \"in-payout\" | \"paid\" | \"canceled\""],
+          "summary": "Where a commission stands: `pending` (made at acceptance, recomputed while the work changes), `earned` (the work\nreached the company's moment), `in-payout` (in a payout not yet paid), `paid`, or `canceled`.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "Commission",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/referral/type",
+          "signatures": ["interface Commission"],
+          "summary": "The referrer's earning on one referral (one job, for the platform).",
+          "examples": [],
+          "members": [
+            {
+              "name": "id",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "referralCodeId",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "referrerPartyId",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "code",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "earning",
+              "type": "ReferralValue",
+              "optional": false,
+              "summary": "The code's earning when the commission was made: kept, so later changes to the code don't move it.",
+              "default": ""
+            },
+            {
+              "name": "baseAmount",
+              "type": "Money",
+              "optional": false,
+              "summary": "What the earning was taken from (the work's total after its discounts, without tax).",
+              "default": ""
+            },
+            {
+              "name": "amount",
+              "type": "Money",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "state",
+              "type": "CommissionState",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "commissionPayoutId",
+              "type": "string | null",
+              "optional": false,
+              "summary": "The payout holding it, once in one.",
+              "default": ""
+            },
+            {
+              "name": "createdAt",
+              "type": "Date",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "earnedAt",
+              "type": "Date | null",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "canceledAt",
+              "type": "Date | null",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "canceledReason",
+              "type": "string | null",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "CommissionPayoutKind",
+          "kind": "type",
+          "import": "@sharadox/referral-web-library/referral/type",
+          "signatures": ["type CommissionPayoutKind = \"cash\" | \"credit\""],
+          "summary": "How a payout pays: `cash` (money, against the referrer's document, with the tax withheld) or `credit` (spent on the referrer's own work).",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "CommissionPayoutKindDetail",
+          "kind": "type",
+          "import": "@sharadox/referral-web-library/referral/type",
+          "signatures": [
+            "type CommissionPayoutKindDetail = { type: \"cash\"; withholding: Money; net: Money } | { type: \"credit\" }"
+          ],
+          "summary": "How a payout pays, with what cash withholds.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "CommissionPayoutState",
+          "kind": "type",
+          "import": "@sharadox/referral-web-library/referral/type",
+          "signatures": ["type CommissionPayoutState = \"unpaid\" | \"paid\""],
+          "summary": "Where a payout stands: `unpaid` (made, waiting for its document or the money) or `paid`.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "CommissionPayoutDocument",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/referral/type",
+          "signatures": ["interface CommissionPayoutDocument"],
+          "summary": "The referrer's document for a payout: the number of their invoice-receipt (an ato isolado or a recibo verde) and its file.",
+          "examples": [],
+          "members": [
+            {
+              "name": "documentNumber",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "fileId",
+              "type": "string",
+              "optional": false,
+              "summary": "file-web-library's file.",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "CommissionPayout",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/referral/type",
+          "signatures": ["interface CommissionPayout"],
+          "summary": "Earned commissions gathered into one payment to their referrer.",
+          "examples": [],
+          "members": [
+            {
+              "name": "id",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "referrerPartyId",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "amount",
+              "type": "Money",
+              "optional": false,
+              "summary": "The commissions' total, before any withholding.",
+              "default": ""
+            },
+            {
+              "name": "kind",
+              "type": "CommissionPayoutKindDetail",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "document",
+              "type": "CommissionPayoutDocument | null",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "state",
+              "type": "CommissionPayoutState",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "commissionIds",
+              "type": "string[]",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "createdAt",
+              "type": "Date",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "paidAt",
+              "type": "Date | null",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "ReferrerSummary",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/referral/type",
+          "signatures": ["interface ReferrerSummary"],
+          "summary": "A referrer's totals, for \"Your Referrals\".",
+          "examples": [],
+          "members": [
+            {
+              "name": "referrerPartyId",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "pending",
+              "type": "Money",
+              "optional": false,
+              "summary": "Commissions made, not yet earned.",
+              "default": ""
+            },
+            {
+              "name": "earned",
+              "type": "Money",
+              "optional": false,
+              "summary": "Earned, not yet in a payout.",
+              "default": ""
+            },
+            {
+              "name": "inPayout",
+              "type": "Money",
+              "optional": false,
+              "summary": "In payouts not yet paid.",
+              "default": ""
+            },
+            {
+              "name": "paid",
+              "type": "Money",
+              "optional": false,
+              "summary": "Paid, before withholding.",
+              "default": ""
+            },
+            {
+              "name": "paidInCash",
+              "type": "Money",
+              "optional": false,
+              "summary": "Paid in cash, before withholding.",
+              "default": ""
+            },
+            {
+              "name": "paidAsCredit",
+              "type": "Money",
+              "optional": false,
+              "summary": "Paid as credit.",
+              "default": ""
+            },
+            {
+              "name": "withheld",
+              "type": "Money",
+              "optional": false,
+              "summary": "Withheld from cash payouts paid.",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "ReferralEvent",
+          "kind": "type",
+          "import": "@sharadox/referral-web-library/referral/type",
+          "signatures": [
+            "type ReferralEvent = { name: \"referral-code-created\" | \"referral-code-updated\" | \"referral-code-disabled\" | \"referral-code-enabled\"; referralCodeId: string } | { name: \"commission-c…"
+          ],
+          "summary": "What happened, told to the application in the change's own transaction.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "ReferralOptions",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/referral/type",
+          "signatures": ["interface ReferralOptions"],
+          "summary": "The company's referral rules.",
+          "examples": [],
+          "members": [
+            {
+              "name": "currency",
+              "type": "string",
+              "optional": false,
+              "summary": "The company's currency (`EUR`): every amount is in it.",
+              "default": ""
+            },
+            {
+              "name": "timeZone",
+              "type": "string",
+              "optional": false,
+              "summary": "The company's time zone (`Europe/Lisbon`): today, for codes' expiry.",
+              "default": ""
+            },
+            {
+              "name": "now",
+              "type": "() => Date",
+              "optional": true,
+              "summary": "The clock (the real one unless told).",
+              "default": ""
+            },
+            {
+              "name": "defaults",
+              "type": "ReferralTerms",
+              "optional": true,
+              "summary": "A new code's ways, discount and earning when not given (`DEFAULT_REFERRAL_TERMS` unless told).",
+              "default": ""
+            },
+            {
+              "name": "payoutKinds",
+              "type": "readonly CommissionPayoutKind[]",
+              "optional": true,
+              "summary": "How payouts may pay (both unless told).",
+              "default": ""
+            },
+            {
+              "name": "withholdingBasisPoints",
+              "type": "number",
+              "optional": true,
+              "summary": "The tax withheld from cash payouts, in basis points (0 unless told; 2300 is 23%).",
+              "default": ""
+            },
+            {
+              "name": "countUses",
+              "type": "(transaction: Kysely<ReferralDatabase>, referralCodeId: string) => Promise<number>",
+              "optional": true,
+              "summary": "How many referrals a code has made (the application's: the platform counts the jobs it is set on), for its use\nlimit. Without it, a code with a use limit is refused as used up, never let through unchecked.",
+              "default": ""
+            },
+            {
+              "name": "random",
+              "type": "() => number",
+              "optional": true,
+              "summary": "Makes the random part of a new code (`crypto.getRandomValues` unless told; tests give their own).",
+              "default": ""
+            },
+            {
+              "name": "onEvent",
+              "type": "(event: ReferralEvent, transaction: Kysely<ReferralDatabase>) => Promise<void>",
+              "optional": true,
+              "summary": "Called in the change's own transaction once it is written: where an application sends emails (\"Your Referral\nCode\", \"You Earned a Commission\") and refreshes caches. A throw undoes the change.",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "referral-code-card",
+      "summary": "",
+      "exports": [
+        {
+          "name": "ReferralCodeCard",
+          "kind": "component",
+          "import": "@sharadox/referral-web-library/referral-code-card",
+          "signatures": ["ReferralCodeCard(properties: ReferralCodeCardProperties): Element"],
+          "summary": "One referral code on a card: the code (with a copy button), its state, its referrer when named, how it may arrive,\nwhat it gives and earns (\"5% Off\", \"Earns 5%\"), its last day and use limit, and the referrer's link (with a copy\nbutton) when the code allows links; for staff, Edit (the form in place, then Save and Cancel), Disable and Enable,\nshown when their handlers are given. A change shows at once with a loader and goes back if the server refuses;\nevery result shows a notification.",
+          "examples": [
+            "<ReferralCodeCard locale=\"pt\" currency=\"EUR\" today={today} code={code} linkAddress={link} onSave={save} onDisable={disable} />"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "ReferralCodeCardProperties",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/referral-code-card/type",
+          "signatures": ["interface ReferralCodeCardProperties"],
+          "summary": "",
+          "examples": [],
+          "members": [
+            {
+              "name": "locale",
+              "type": "ReferralLocale",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "currency",
+              "type": "string",
+              "optional": false,
+              "summary": "The company's currency (for editing).",
+              "default": ""
+            },
+            {
+              "name": "today",
+              "type": "string",
+              "optional": false,
+              "summary": "Today in the company's time zone (`yyyy-mm-dd`), for editing.",
+              "default": ""
+            },
+            {
+              "name": "code",
+              "type": "ReferralCode",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "referrerName",
+              "type": "string",
+              "optional": true,
+              "summary": "The referrer's name, when the card is shown among other referrers' codes.",
+              "default": ""
+            },
+            {
+              "name": "linkAddress",
+              "type": "string",
+              "optional": true,
+              "summary": "The referrer's link (`writeReferralAddress`), shown with a copy button when the code allows links.",
+              "default": ""
+            },
+            {
+              "name": "onSave",
+              "type": "(value: ReferralCodeFormValue) => Promise<ScreenAnswer>",
+              "optional": true,
+              "summary": "Staff actions, each shown when given.",
+              "default": ""
+            },
+            {
+              "name": "onDisable",
+              "type": "() => Promise<ScreenAnswer>",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "onEnable",
+              "type": "() => Promise<ScreenAnswer>",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "referral-code-check",
+      "summary": "",
+      "exports": [
+        {
+          "name": "checkReferralCode",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-code-check",
+          "signatures": [
+            "checkReferralCode(database: Kysely<ReferralDatabase>, properties: ReferralCodeCheckInput, options: ReferralOptions): Promise<ReferralCode>"
+          ],
+          "summary": "Whether a code may refer now, as it came, answering the code when it may. Run it in the transaction that records\nthe referral (the platform's `job_referral`): it locks the code, so referrals counted against its use limit wait in\nline. Refusals: `referral-code-missing`; `referral-code-way-refused` (a link for a code that allows only typing, or\na coupon typed for a code that allows only links: \"This Code Can't Be Typed\"; staff may set any code);\n`referral-code-disabled`; `referral-code-expired` (its last day was before today in the company's time zone);\n`referral-code-used-up` (its referrals, counted by `options.countUses`, reached its use limit; without\n`countUses`, any code with a limit); `referral-code-own` (the client is the referrer).",
+          "examples": [
+            "const code = await checkReferralCode(transaction, { code: \"ana2027\", arrival: \"coupon\", clientPartyId }, options);"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "ReferralCodeCheckInput",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/referral-code-check/type",
+          "signatures": ["interface ReferralCodeCheckInput"],
+          "summary": "A code to check before a referral is made with it.",
+          "examples": [],
+          "members": [
+            {
+              "name": "code",
+              "type": "string",
+              "optional": false,
+              "summary": "The code as it came (any case).",
+              "default": ""
+            },
+            {
+              "name": "arrival",
+              "type": "ReferralArrival",
+              "optional": false,
+              "summary": "How it came: in a link, typed as a coupon, or set by staff.",
+              "default": ""
+            },
+            {
+              "name": "clientPartyId",
+              "type": "string",
+              "optional": true,
+              "summary": "The client it would refer (a Party may not refer itself).",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "referral-code-create",
+      "summary": "",
+      "exports": [
+        {
+          "name": "createReferralCode",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-code-create",
+          "signatures": [
+            "createReferralCode(database: Kysely<ReferralDatabase>, input: ReferralCodeCreateInput, options: ReferralOptions): Promise<ReferralCode>"
+          ],
+          "summary": "Creates a referrer's code: the code given (refused `code-invalid` unless 4 to 20 letters and digits; stored in\ncapitals), or one suggested from the referrer's `name` (`ANA2027`), or a random one; its ways, discount and earning\nas given or the company's defaults (zero is a value); and its last day and use limit, when given. Tells the\napplication `referral-code-created` (to send \"Your Referral Code\"). Refusals: `code-invalid`, `code-taken`,\n`ways-invalid`, `value-invalid`, `date-invalid`, `use-limit-invalid`.",
+          "examples": [
+            "const code = await createReferralCode(database, { referrerPartyId, name: \"Ana Sofia\" }, options); // ANA2027"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "ReferralCodeCreateInput",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/referral-code-create/type",
+          "signatures": ["interface ReferralCodeCreateInput"],
+          "summary": "A new code: whose it is, and anything that differs from the company's defaults.",
+          "examples": [],
+          "members": [
+            {
+              "name": "referrerPartyId",
+              "type": "string",
+              "optional": false,
+              "summary": "The Party who refers (party-web-library's).",
+              "default": ""
+            },
+            {
+              "name": "code",
+              "type": "string",
+              "optional": true,
+              "summary": "The code (4 to 20 letters and digits, written in capitals); a suggestion from `name`, or random, when none.",
+              "default": ""
+            },
+            {
+              "name": "name",
+              "type": "string",
+              "optional": true,
+              "summary": "The referrer's name, for a suggested code (`ANA2027`) when none is given.",
+              "default": ""
+            },
+            {
+              "name": "ways",
+              "type": "readonly ReferralWay[]",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "discount",
+              "type": "ReferralValue",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "earning",
+              "type": "ReferralValue",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "expiryDate",
+              "type": "string | null",
+              "optional": true,
+              "summary": "The last day it may be used (`yyyy-mm-dd`).",
+              "default": ""
+            },
+            {
+              "name": "useLimit",
+              "type": "number | null",
+              "optional": true,
+              "summary": "How many referrals it may make.",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "referral-code-disable",
+      "summary": "",
+      "exports": [
+        {
+          "name": "disableReferralCode",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-code-disable",
+          "signatures": [
+            "disableReferralCode(database: Kysely<ReferralDatabase>, properties: { referralCodeId: string }, options: ReferralOptions): Promise<ReferralCode>"
+          ],
+          "summary": "Disables a code: it refers nothing new (typed, it is refused; in a link, ignored), while what it already referred\nkeeps its discount and commission. Disabling a disabled code changes nothing. Tells the application\n`referral-code-disabled`. Refuses `referral-code-missing`.",
+          "examples": ["await disableReferralCode(database, { referralCodeId }, options);"],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "referral-code-enable",
+      "summary": "",
+      "exports": [
+        {
+          "name": "enableReferralCode",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-code-enable",
+          "signatures": [
+            "enableReferralCode(database: Kysely<ReferralDatabase>, properties: { referralCodeId: string }, options: ReferralOptions): Promise<ReferralCode>"
+          ],
+          "summary": "Enables a disabled code again. Enabling an enabled code changes nothing. Tells the application\n`referral-code-enabled`. Refuses `referral-code-missing`.",
+          "examples": ["await enableReferralCode(database, { referralCodeId }, options);"],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "referral-code-field",
+      "summary": "",
+      "exports": [
+        {
+          "name": "ReferralCodeField",
+          "kind": "component",
+          "import": "@sharadox/referral-web-library/referral-code-field",
+          "signatures": ["ReferralCodeField(properties: ReferralCodeFieldProperties): Element"],
+          "summary": "The coupon field of a quotation page or a contact form: the visitor types a code (or finds the one remembered from a\nreferral link already applied) and presses Apply; the site checks it (`onApply`), and the field shows what it gives\n(\"5% Off\") with Remove Code, or why it can't be used. The applied code goes with the form in a hidden input; the\nserver checks it again when the form arrives.",
+          "examples": [
+            "<ReferralCodeField locale=\"pt\" onApply={(code) => checkCode(code)} onChange={setDiscount} />"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "ReferralCodeApplied",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/referral-code-field/type",
+          "signatures": ["interface ReferralCodeApplied"],
+          "summary": "What the field shows of a code applied: only its text and what it gives (never whose it is).",
+          "examples": [],
+          "members": [
+            {
+              "name": "code",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "discount",
+              "type": "ReferralValue",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "ReferralCodeFieldProperties",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/referral-code-field/type",
+          "signatures": ["interface ReferralCodeFieldProperties"],
+          "summary": "",
+          "examples": [],
+          "members": [
+            {
+              "name": "locale",
+              "type": "ReferralLocale",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "name",
+              "type": "string",
+              "optional": true,
+              "summary": "The hidden input carrying the applied code with the form: `referralCode` unless told.",
+              "default": ""
+            },
+            {
+              "name": "onApply",
+              "type": "(code: string) => Promise<ReferralCodeApplied | { reason: string }>",
+              "optional": false,
+              "summary": "Checks a typed code (the site's `referral-code-check` with arrival `coupon`): the code applied, or the refusal.",
+              "default": ""
+            },
+            {
+              "name": "onChange",
+              "type": "(applied: ReferralCodeApplied | null) => void",
+              "optional": true,
+              "summary": "Told when the applied code changes (none: removed), for a price shown beside it.",
+              "default": ""
+            },
+            {
+              "name": "defaultCode",
+              "type": "string",
+              "optional": true,
+              "summary": "A code to start from (a quotation's own); otherwise the one remembered in the browser, applied at once.",
+              "default": ""
+            },
+            {
+              "name": "remembered",
+              "type": "false | Pick<ReferralCookieOptions, \"name\">",
+              "optional": true,
+              "summary": "Where the remembered code is (its cookie's name); `false`: never read it.",
+              "default": ""
+            },
+            {
+              "name": "disabled",
+              "type": "boolean",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "referral-code-form",
+      "summary": "",
+      "exports": [
+        {
+          "name": "ReferralCodeForm",
+          "kind": "component",
+          "import": "@sharadox/referral-web-library/referral-code-form",
+          "signatures": ["ReferralCodeForm(properties: ReferralCodeFormProperties): Element"],
+          "summary": "A code's form, for a new code or an edited one: its text (left empty, one is made), how it may arrive (by link, typed\nas a coupon, or both), what the client gets and what the referrer earns (each a percentage or a fixed amount, zero\nallowed), its last day and use limit (both optional), and the referrer when `referrers` are given. Save sends the\nvalue; the server checks it again.",
+          "examples": [
+            "<ReferralCodeForm locale=\"pt\" currency=\"EUR\" today=\"2027-01-05\" defaults={terms} onSubmit={save} onCancel={close} />"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "ReferralCodeFormValue",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/referral-code-form/type",
+          "signatures": ["interface ReferralCodeFormValue"],
+          "summary": "What the form sends: a code's text (none: one is made), ways, values and limits, and whose it is when asked.",
+          "examples": [],
+          "members": [
+            {
+              "name": "code",
+              "type": "string",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "ways",
+              "type": "ReferralWay[]",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "discount",
+              "type": "ReferralValue",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "earning",
+              "type": "ReferralValue",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "expiryDate",
+              "type": "string | null",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "useLimit",
+              "type": "number | null",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "referrerPartyId",
+              "type": "string",
+              "optional": true,
+              "summary": "The referrer chosen, when the form asks (`referrers` given).",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "ReferralCodeFormProperties",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/referral-code-form/type",
+          "signatures": ["interface ReferralCodeFormProperties"],
+          "summary": "",
+          "examples": [],
+          "members": [
+            {
+              "name": "locale",
+              "type": "ReferralLocale",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "currency",
+              "type": "string",
+              "optional": false,
+              "summary": "The company's currency.",
+              "default": ""
+            },
+            {
+              "name": "today",
+              "type": "string",
+              "optional": false,
+              "summary": "Today in the company's time zone (`yyyy-mm-dd`): the earliest last day.",
+              "default": ""
+            },
+            {
+              "name": "code",
+              "type": "ReferralCode",
+              "optional": true,
+              "summary": "The code being edited; none: a new one.",
+              "default": ""
+            },
+            {
+              "name": "defaults",
+              "type": "ReferralTerms",
+              "optional": true,
+              "summary": "A new code's starting values (the company's defaults).",
+              "default": ""
+            },
+            {
+              "name": "referrers",
+              "type": "readonly SelectOption[]",
+              "optional": true,
+              "summary": "The referrers to choose from, for a new code made outside a referrer's page.",
+              "default": ""
+            },
+            {
+              "name": "onSubmit",
+              "type": "(value: ReferralCodeFormValue) => void",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "onCancel",
+              "type": "() => void",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "pending",
+              "type": "boolean",
+              "optional": true,
+              "summary": "The server is answering Save: Save shows its loader.",
+              "default": ""
+            },
+            {
+              "name": "refusal",
+              "type": "ScreenRefusal | null",
+              "optional": true,
+              "summary": "The server's refusal of the last Save: shown on the field it is about, everything typed kept.",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "referral-code-list",
+      "summary": "",
+      "exports": [
+        {
+          "name": "listReferralCodes",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-code-list",
+          "signatures": [
+            "listReferralCodes(database: Kysely<ReferralDatabase>, properties: ReferralCodeListInput, options: ReferralOptions): Promise<Page<ReferralCode>>"
+          ],
+          "summary": "One page of codes, newest first: a referrer's, some by id, in a state, at most `limit` (100), after `cursor`. Throws\ninterface-web-library's `PageInputError` for a wrong limit or cursor.",
+          "examples": [
+            "const page = await listReferralCodes(database, { referrerPartyId, state: \"active\" }, options);"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "ReferralCodeListInput",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/referral-code-list/type",
+          "signatures": ["interface ReferralCodeListInput extends PageInput"],
+          "summary": "Which codes to list: a referrer's, some by id, in a state; a page at a time.",
+          "examples": [],
+          "members": [
+            {
+              "name": "referrerPartyId",
+              "type": "string",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "referralCodeIds",
+              "type": "readonly string[]",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "state",
+              "type": "ReferralCodeState",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "referral-code-query",
+      "summary": "",
+      "exports": [
+        {
+          "name": "referralCodeState",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-code-query",
+          "signatures": ["referralCodeState(today: string): RawBuilder<ReferralCodeState>"],
+          "summary": "The code's state on a day (`yyyy-mm-dd`): disabled, expired (its last day before that day), or active.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "selectReferralCodes",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-code-query",
+          "signatures": [
+            "selectReferralCodes(database: Kysely<ReferralDatabase>, today: string): SelectQueryBuilder<ReferralDatabase, \"referral_code\", { id: string; code: string; referrerPartyId: string; earningBasisPoints: number | null; earningAmount: str…"
+          ],
+          "summary": "The query every code read starts from, as `ReferralCodeRow`s on a day (for the expired state), to filter and order\nfurther.",
+          "examples": [
+            "const rows = await selectReferralCodes(database, \"2027-01-05\").where(\"referral_code.id\", \"=\", id).execute();"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "readValue",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-code-query",
+          "signatures": [
+            "readValue(basisPoints: number | null, amount: string | number | bigint | null, currency: string): ReferralValue"
+          ],
+          "summary": "A value read from its two columns: a percentage when it has basis points, else an amount.",
+          "examples": ["readValue(500, null, \"EUR\"); // { basisPoints: 500 }"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "toReferralCode",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-code-query",
+          "signatures": ["toReferralCode(row: ReferralCodeRow, currency: string): ReferralCode"],
+          "summary": "A row of `selectReferralCodes` as a `ReferralCode` in the company's currency.",
+          "examples": ["const code = toReferralCode(row, \"EUR\");"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "readReferralCodesById",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-code-query",
+          "signatures": [
+            "readReferralCodesById(database: Kysely<ReferralDatabase>, ids: readonly string[], options: ReferralOptions): Promise<ReferralCode[]>"
+          ],
+          "summary": "Reads codes by id, in the order asked (missing ones left out).",
+          "examples": ["const [code] = await readReferralCodesById(database, [id], options);"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "lockReferralCode",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-code-query",
+          "signatures": [
+            "lockReferralCode(transaction: Kysely<ReferralDatabase>, id: string, options: ReferralOptions): Promise<ReferralCode>"
+          ],
+          "summary": "Locks a code for the rest of the transaction (changes to it, and referrals counted against its use limit, wait in\nline) and reads it. Refuses `referral-code-missing`.",
+          "examples": ["const code = await lockReferralCode(transaction, id, options);"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "ReferralCodeRow",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/referral-code-query/type",
+          "signatures": ["interface ReferralCodeRow"],
+          "summary": "A code as `selectReferralCodes` reads it, before `toReferralCode`.",
+          "examples": [],
+          "members": [
+            {
+              "name": "id",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "referrerPartyId",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "code",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "link",
+              "type": "boolean",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "coupon",
+              "type": "boolean",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "discountBasisPoints",
+              "type": "number | null",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "discountAmount",
+              "type": "string | number | bigint | null",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "earningBasisPoints",
+              "type": "number | null",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "earningAmount",
+              "type": "string | number | bigint | null",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "expiryDate",
+              "type": "string | null",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "useLimit",
+              "type": "number | null",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "state",
+              "type": "ReferralCodeState",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "createdAt",
+              "type": "Date",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "disabledAt",
+              "type": "Date | null",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "referral-code-read",
+      "summary": "",
+      "exports": [
+        {
+          "name": "readReferralCode",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-code-read",
+          "signatures": [
+            "readReferralCode(database: Kysely<ReferralDatabase>, input: { referralCodeId: string } | { code: string }, options: ReferralOptions): Promise<ReferralCode>"
+          ],
+          "summary": "Reads one code, by its id or by its text (whatever the case it is typed in). Refuses `referral-code-missing`.",
+          "examples": ["const code = await readReferralCode(database, { code: \"ana2027\" }, options);"],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "referral-code-section",
+      "summary": "",
+      "exports": [
+        {
+          "name": "ReferralCodeSection",
+          "kind": "component",
+          "import": "@sharadox/referral-web-library/referral-code-section",
+          "signatures": ["ReferralCodeSection(properties: ReferralCodeSectionProperties): Element"],
+          "summary": "The Referral Codes section (staff): Add Code first (the code's form, with the referrer to choose when `referrers`\nare given), then one `ReferralCodeCard` per code, each with the actions given (Edit, Disable, Enable). A code added\nshows once the server has made it, with a loader on Add Code until then; every result shows a notification. While\nthe codes are on their way, a skeleton and Add disabled.",
+          "examples": [
+            "<ReferralCodeSection locale=\"pt\" currency=\"EUR\" today={today} codes={list()} defaults={terms} referrers={referrers} onCreate={create} />"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "ReferralCodeSectionProperties",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/referral-code-section/type",
+          "signatures": ["interface ReferralCodeSectionProperties"],
+          "summary": "",
+          "examples": [],
+          "members": [
+            {
+              "name": "locale",
+              "type": "ReferralLocale",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "currency",
+              "type": "string",
+              "optional": false,
+              "summary": "The company's currency.",
+              "default": ""
+            },
+            {
+              "name": "today",
+              "type": "string",
+              "optional": false,
+              "summary": "Today in the company's time zone (`yyyy-mm-dd`).",
+              "default": ""
+            },
+            {
+              "name": "codes",
+              "type": "readonly ReferralCode[] | Promise<readonly ReferralCode[]>",
+              "optional": false,
+              "summary": "The codes, or their promise (the section shows at once, its values streaming in).",
+              "default": ""
+            },
+            {
+              "name": "defaults",
+              "type": "ReferralTerms",
+              "optional": true,
+              "summary": "A new code's starting values (the company's defaults).",
+              "default": ""
+            },
+            {
+              "name": "referrers",
+              "type": "readonly SelectOption[]",
+              "optional": true,
+              "summary": "The referrers to choose from when adding outside a referrer's page.",
+              "default": ""
+            },
+            {
+              "name": "referrerName",
+              "type": "(code: ReferralCode) => string",
+              "optional": true,
+              "summary": "Each code's referrer's name, when codes of several referrers are listed.",
+              "default": ""
+            },
+            {
+              "name": "linkAddress",
+              "type": "(code: ReferralCode) => string",
+              "optional": true,
+              "summary": "Each code's link (`writeReferralAddress`).",
+              "default": ""
+            },
+            {
+              "name": "onCreate",
+              "type": "(value: ReferralCodeFormValue) => Promise<ScreenAnswer>",
+              "optional": true,
+              "summary": "Staff actions, each shown when given.",
+              "default": ""
+            },
+            {
+              "name": "onSave",
+              "type": "(code: ReferralCode, value: ReferralCodeFormValue) => Promise<ScreenAnswer>",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "onDisable",
+              "type": "(code: ReferralCode) => Promise<ScreenAnswer>",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "onEnable",
+              "type": "(code: ReferralCode) => Promise<ScreenAnswer>",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "referral-code-terms",
+      "summary": "",
+      "exports": [
+        {
+          "name": "checkWays",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-code-terms",
+          "signatures": ["checkWays(ways: readonly string[]): ReferralWay[]"],
+          "summary": "A code's ways checked: at least one, each `link` or `coupon`, given once, in their order. Refuses `ways-invalid`.",
+          "examples": ["checkWays([\"coupon\", \"link\"]); // [\"link\", \"coupon\"]"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "writeWays",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-code-terms",
+          "signatures": [
+            "writeWays(transaction: Kysely<ReferralDatabase>, referralCodeId: string, ways: readonly ReferralWay[]): Promise<void>"
+          ],
+          "summary": "Writes a code's ways in place of the ones it had (in the caller's transaction: the counts are checked at commit).",
+          "examples": ["await writeWays(transaction, referralCodeId, [\"coupon\"]);"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "writeValue",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-code-terms",
+          "signatures": [
+            "writeValue(transaction: Kysely<ReferralDatabase>, referralCodeId: string, part: \"discount\" | \"earning\", value: ReferralValue, currency: string): Promise<void>"
+          ],
+          "summary": "Writes a code's discount or earning in place of the one it had: a percentage row or an amount row (in the caller's\ntransaction: exactly one is checked at commit). Refuses `value-invalid`.",
+          "examples": [
+            "await writeValue(transaction, referralCodeId, \"discount\", { amount: createMoney(2500, \"EUR\") }, \"EUR\");"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "writeLimits",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-code-terms",
+          "signatures": [
+            "writeLimits(transaction: Kysely<ReferralDatabase>, referralCodeId: string, limits: { expiryDate?: string | null; useLimit?: number | null }): Promise<void>"
+          ],
+          "summary": "Writes a code's last day (or none) and its use limit (or none) in place of what it had. Refuses `date-invalid` and\n`use-limit-invalid`.",
+          "examples": ["await writeLimits(transaction, referralCodeId, { expiryDate: \"2027-12-31\", useLimit: 10 });"],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "referral-code-text",
+      "summary": "",
+      "exports": [
+        {
+          "name": "normalizeReferralCode",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-code-text",
+          "signatures": ["normalizeReferralCode(text: string): string"],
+          "summary": "A code as stored and shown: trimmed, in capitals (codes are matched whatever the case they are typed in).",
+          "examples": ["normalizeReferralCode(\" ana2027 \"); // \"ANA2027\""],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "isReferralCodeText",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-code-text",
+          "signatures": ["isReferralCodeText(text: string): boolean"],
+          "summary": "Whether a text, once normalized, is a code: 4 to 20 plain letters and digits.",
+          "examples": ["isReferralCodeText(\"ana2027\"); // true"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "suggestReferralCode",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-code-text",
+          "signatures": ["suggestReferralCode(name: string, random?: () => number): string"],
+          "summary": "A code suggested from the referrer's name: its first word in plain capitals (accents dropped, up to 8 letters;\n`REF` without any), then four random digits.",
+          "examples": ["suggestReferralCode(\"Ana Sofia\"); // \"ANA2027\" (the digits are random)"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "randomReferralCode",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-code-text",
+          "signatures": ["randomReferralCode(random?: () => number): string"],
+          "summary": "A random code of 8 capitals and digits (Crockford's base 32: no I, L, O or U).",
+          "examples": ["randomReferralCode(); // \"7KQ2M9XD\""],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "referral-code-update",
+      "summary": "",
+      "exports": [
+        {
+          "name": "updateReferralCode",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-code-update",
+          "signatures": [
+            "updateReferralCode(database: Kysely<ReferralDatabase>, properties: ReferralCodeUpdateInput, options: ReferralOptions): Promise<ReferralCode>"
+          ],
+          "summary": "Changes a code: its text, ways, discount, earning, last day or use limit, only what is given. It changes the code for\nreferrals made afterwards: work already referred keeps the discount it was quoted with, and commissions keep the\nearning they were made with. Tells the application `referral-code-updated`. Refusals: `referral-code-missing`,\n`code-invalid`, `code-taken`, `ways-invalid`, `value-invalid`, `date-invalid`, `use-limit-invalid`.",
+          "examples": [
+            "await updateReferralCode(database, { referralCodeId, earning: { amount: createMoney(5000, \"EUR\") } }, options);"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "ReferralCodeUpdateInput",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/referral-code-update/type",
+          "signatures": ["interface ReferralCodeUpdateInput"],
+          "summary": "What changes on a code: only what is given (`null` removes a last day or a use limit).",
+          "examples": [],
+          "members": [
+            {
+              "name": "referralCodeId",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "code",
+              "type": "string",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "ways",
+              "type": "readonly ReferralWay[]",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "discount",
+              "type": "ReferralValue",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "earning",
+              "type": "ReferralValue",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "expiryDate",
+              "type": "string | null",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "useLimit",
+              "type": "number | null",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "referral-cookie",
+      "summary": "",
+      "exports": [
+        {
+          "name": "REFERRAL_COOKIE_NAME",
+          "kind": "constant",
+          "import": "@sharadox/referral-web-library/referral-cookie",
+          "signatures": ["REFERRAL_COOKIE_NAME: \"referral\""],
+          "summary": "The cookie keeping a code that arrived by link, unless told otherwise.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "writeReferralCookie",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-cookie",
+          "signatures": ["writeReferralCookie(code: string, days: number, options?: ReferralCookieOptions): string"],
+          "summary": "The `Set-Cookie` value (or `document.cookie` text) remembering a code that arrived by link, for `days`, on the\ncompany's domain: a first-party cookie the visitor's later visits (the contact form, the quotation page) read. A\nlater link writes it again (the last referrer counts). It needs the visitor's consent until the lawyer says\notherwise: `rememberReferralCode` asks consent-web-library first. Throws `code-invalid` for a text that isn't a code.",
+          "examples": [
+            "writeReferralCookie(\"ANA2027\", 90, { domain: \"luispiresdecor.com\" });\n// \"referral=ANA2027; Domain=luispiresdecor.com; Path=/; Max-Age=7776000; SameSite=Lax; Secure\""
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "deleteReferralCookie",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-cookie",
+          "signatures": ["deleteReferralCookie(options?: ReferralCookieOptions): string"],
+          "summary": "The `Set-Cookie` value (or `document.cookie` text) that forgets the remembered code.",
+          "examples": [
+            "deleteReferralCookie({ domain: \"luispiresdecor.com\" }); // \"referral=; Domain=luispiresdecor.com; Path=/; Max-Age=0; …\""
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "readReferralCookie",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-cookie",
+          "signatures": [
+            "readReferralCookie(header: string | null | undefined, options?: Pick<ReferralCookieOptions, \"name\">): string | null"
+          ],
+          "summary": "The remembered code from a `Cookie` header (or `document.cookie`), in capitals, or null when there is none or it\nisn't a code.",
+          "examples": ["readReferralCookie((await cookies()).toString()); // \"ANA2027\""],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "ReferralCookieOptions",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/referral-cookie/type",
+          "signatures": ["interface ReferralCookieOptions"],
+          "summary": "Where the remembered code is kept: the cookie's name and the domain every site of the company shares.",
+          "examples": [],
+          "members": [
+            {
+              "name": "name",
+              "type": "string",
+              "optional": true,
+              "summary": "`referral` unless told.",
+              "default": ""
+            },
+            {
+              "name": "domain",
+              "type": "string",
+              "optional": true,
+              "summary": "The company's domain (`luispiresdecor.com`), so the main site, the account and the platform read it; none: this host only.",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "referral-database",
+      "summary": "",
+      "exports": [
+        {
+          "name": "AuditColumns",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/referral-database/type",
+          "signatures": ["interface AuditColumns"],
+          "summary": "The four audit columns every table has, kept by the audit trigger.",
+          "examples": [],
+          "members": [
+            {
+              "name": "created_at",
+              "type": "ColumnType<Date, string | Date | undefined, never>",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "created_by",
+              "type": "ColumnType<string | null, string | null | undefined, never>",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "last_updated_at",
+              "type": "ColumnType<Date | null, never, never>",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "last_updated_by",
+              "type": "ColumnType<string | null, never, never>",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "Row",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/referral-database/type",
+          "signatures": ["interface Row extends AuditColumns"],
+          "summary": "A row's own id: a UUIDv7 the database makes unless given.",
+          "examples": [],
+          "members": [
+            {
+              "name": "id",
+              "type": "Generated<string>",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "AmountColumn",
+          "kind": "type",
+          "import": "@sharadox/referral-web-library/referral-database/type",
+          "signatures": ["type AmountColumn = ColumnType<string | number | bigint, number, number>"],
+          "summary": "Whole cents in a `bigint` column: Postgres drivers read it back as text or a number (always read with `Number()`),\nand take a number.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "DayColumn",
+          "kind": "type",
+          "import": "@sharadox/referral-web-library/referral-database/type",
+          "signatures": ["type DayColumn = ColumnType<Date | string, string, string>"],
+          "summary": "A day (`yyyy-mm-dd`).",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "ReferralCodeTable",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/referral-database/type",
+          "signatures": ["interface ReferralCodeTable extends Row"],
+          "summary": "A row's own id: a UUIDv7 the database makes unless given.",
+          "examples": [],
+          "members": [
+            {
+              "name": "referrer_party_id",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "code",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "ReferralCodeMark",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/referral-database/type",
+          "signatures": ["interface ReferralCodeMark extends Row"],
+          "summary": "A table holding nothing but the code it marks (a way, or a fact).",
+          "examples": [],
+          "members": [
+            {
+              "name": "referral_code_id",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "ReferralCodePercentageTable",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/referral-database/type",
+          "signatures": ["interface ReferralCodePercentageTable extends ReferralCodeMark"],
+          "summary": "A table holding nothing but the code it marks (a way, or a fact).",
+          "examples": [],
+          "members": [
+            {
+              "name": "basis_points",
+              "type": "number",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "ReferralCodeAmountTable",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/referral-database/type",
+          "signatures": ["interface ReferralCodeAmountTable extends ReferralCodeMark"],
+          "summary": "A table holding nothing but the code it marks (a way, or a fact).",
+          "examples": [],
+          "members": [
+            {
+              "name": "amount",
+              "type": "AmountColumn",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "ReferralCodeExpiryTable",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/referral-database/type",
+          "signatures": ["interface ReferralCodeExpiryTable extends ReferralCodeMark"],
+          "summary": "A table holding nothing but the code it marks (a way, or a fact).",
+          "examples": [],
+          "members": [
+            {
+              "name": "date",
+              "type": "DayColumn",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "ReferralCodeUseLimitTable",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/referral-database/type",
+          "signatures": ["interface ReferralCodeUseLimitTable extends ReferralCodeMark"],
+          "summary": "A table holding nothing but the code it marks (a way, or a fact).",
+          "examples": [],
+          "members": [
+            {
+              "name": "count",
+              "type": "number",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "CommissionTable",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/referral-database/type",
+          "signatures": ["interface CommissionTable extends Row"],
+          "summary": "A row's own id: a UUIDv7 the database makes unless given.",
+          "examples": [],
+          "members": [
+            {
+              "name": "referral_code_id",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "amount",
+              "type": "AmountColumn",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "base_amount",
+              "type": "AmountColumn",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "CommissionMark",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/referral-database/type",
+          "signatures": ["interface CommissionMark extends Row"],
+          "summary": "A table holding nothing but the commission it marks (a fact).",
+          "examples": [],
+          "members": [
+            {
+              "name": "commission_id",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "CommissionPercentageTable",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/referral-database/type",
+          "signatures": ["interface CommissionPercentageTable extends CommissionMark"],
+          "summary": "A table holding nothing but the commission it marks (a fact).",
+          "examples": [],
+          "members": [
+            {
+              "name": "basis_points",
+              "type": "number",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "CommissionAmountTable",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/referral-database/type",
+          "signatures": ["interface CommissionAmountTable extends CommissionMark"],
+          "summary": "A table holding nothing but the commission it marks (a fact).",
+          "examples": [],
+          "members": [
+            {
+              "name": "amount",
+              "type": "AmountColumn",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "CommissionCanceledTable",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/referral-database/type",
+          "signatures": ["interface CommissionCanceledTable extends CommissionMark"],
+          "summary": "A table holding nothing but the commission it marks (a fact).",
+          "examples": [],
+          "members": [
+            {
+              "name": "reason_text",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "CommissionPayoutTable",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/referral-database/type",
+          "signatures": ["interface CommissionPayoutTable extends Row"],
+          "summary": "A row's own id: a UUIDv7 the database makes unless given.",
+          "examples": [],
+          "members": [
+            {
+              "name": "referrer_party_id",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "amount",
+              "type": "AmountColumn",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "CommissionPayoutMark",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/referral-database/type",
+          "signatures": ["interface CommissionPayoutMark extends Row"],
+          "summary": "A table holding nothing but the payout it marks (a kind, or a fact).",
+          "examples": [],
+          "members": [
+            {
+              "name": "commission_payout_id",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "CommissionPayoutCashTable",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/referral-database/type",
+          "signatures": ["interface CommissionPayoutCashTable extends CommissionPayoutMark"],
+          "summary": "A table holding nothing but the payout it marks (a kind, or a fact).",
+          "examples": [],
+          "members": [
+            {
+              "name": "withholding_amount",
+              "type": "AmountColumn",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "CommissionPayoutDocumentTable",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/referral-database/type",
+          "signatures": ["interface CommissionPayoutDocumentTable extends CommissionPayoutMark"],
+          "summary": "A table holding nothing but the payout it marks (a kind, or a fact).",
+          "examples": [],
+          "members": [
+            {
+              "name": "document_number",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "file_id",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "CommissionPayoutLineTable",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/referral-database/type",
+          "signatures": ["interface CommissionPayoutLineTable extends CommissionPayoutMark"],
+          "summary": "A table holding nothing but the payout it marks (a kind, or a fact).",
+          "examples": [],
+          "members": [
+            {
+              "name": "commission_id",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "ReferralDatabase",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/referral-database/type",
+          "signatures": ["interface ReferralDatabase"],
+          "summary": "The referral tables, as Kysely sees them (the schema first in the search path).",
+          "examples": [],
+          "members": [
+            {
+              "name": "referral_code",
+              "type": "ReferralCodeTable",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "referral_code_link",
+              "type": "ReferralCodeMark",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "referral_code_coupon",
+              "type": "ReferralCodeMark",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "referral_code_discount_percentage",
+              "type": "ReferralCodePercentageTable",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "referral_code_discount_amount",
+              "type": "ReferralCodeAmountTable",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "referral_code_earning_percentage",
+              "type": "ReferralCodePercentageTable",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "referral_code_earning_amount",
+              "type": "ReferralCodeAmountTable",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "referral_code_expiry",
+              "type": "ReferralCodeExpiryTable",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "referral_code_use_limit",
+              "type": "ReferralCodeUseLimitTable",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "referral_code_disabled",
+              "type": "ReferralCodeMark",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "commission",
+              "type": "CommissionTable",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "commission_earning_percentage",
+              "type": "CommissionPercentageTable",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "commission_earning_amount",
+              "type": "CommissionAmountTable",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "commission_earned",
+              "type": "CommissionMark",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "commission_canceled",
+              "type": "CommissionCanceledTable",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "commission_payout",
+              "type": "CommissionPayoutTable",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "commission_payout_cash",
+              "type": "CommissionPayoutCashTable",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "commission_payout_credit",
+              "type": "CommissionPayoutMark",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "commission_payout_document",
+              "type": "CommissionPayoutDocumentTable",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "commission_payout_paid",
+              "type": "CommissionPayoutMark",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "commission_payout_line",
+              "type": "CommissionPayoutLineTable",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "referral-link",
+      "summary": "",
+      "exports": [
+        {
+          "name": "readReferralCodeFromAddress",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-link",
+          "signatures": ["readReferralCodeFromAddress(address: string | URL, parameter?: string): string | null"],
+          "summary": "The code an address carries in its parameter (`?referral=ANA2027`), in capitals, or null when it carries none, or\nsomething that isn't a code (the address is never trusted further than that: whether the code exists and allows\nlinks is `checkReferralCode`'s).",
+          "examples": [
+            "readReferralCodeFromAddress(\"https://luispiresdecor.com/pt?referral=ana2027\"); // \"ANA2027\""
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "writeReferralAddress",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-link",
+          "signatures": ["writeReferralAddress(address: string | URL, code: string, parameter?: string): string"],
+          "summary": "An address carrying a code in its parameter, in place of any it carried: a referrer's link.",
+          "examples": [
+            "writeReferralAddress(\"https://luispiresdecor.com/pt\", \"ana2027\"); // \"https://luispiresdecor.com/pt?referral=ANA2027\""
+          ],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "referral-link-remember",
+      "summary": "",
+      "exports": [
+        {
+          "name": "ReferralLinkRemember",
+          "kind": "component",
+          "import": "@sharadox/referral-web-library/referral-link-remember",
+          "signatures": ["ReferralLinkRemember(properties: ReferralLinkRememberProperties): null"],
+          "summary": "Remembers the code a visitor's address carries (`?referral=ANA2027`), on every site of the company, once they allow\nthe cookie's consent category: at once if they already did, or as soon as they answer (consent-web-library's\n`CONSENT_CHANGE_EVENT`). If they withdraw it, the remembered code is forgotten. It draws nothing: put it once in\nthe root layout of the main site and the platform.",
+          "examples": [
+            "<ReferralLinkRemember consent={{ configuration: CONSENT, category: \"preferences\" }} days={90} domain=\"luispiresdecor.com\" />"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "ReferralLinkRememberProperties",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/referral-link-remember/type",
+          "signatures": ["interface ReferralLinkRememberProperties extends ReferralRememberOptions"],
+          "summary": "How a code that arrived by link is remembered in the browser.",
+          "examples": [],
+          "members": [
+            {
+              "name": "parameter",
+              "type": "string",
+              "optional": true,
+              "summary": "The address parameter carrying a code (`referral` unless told).",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "referral-migrate",
+      "summary": "",
+      "exports": [
+        {
+          "name": "migrateReferral",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-migrate",
+          "signatures": [
+            "migrateReferral(database: Kysely<Schema>, options?: ReferralMigrationOptions): Promise<string[]>"
+          ],
+          "summary": "Brings the referral tables up to date in their schema (`platform` unless told; made when missing): forward only, in\none transaction behind a lock, refusing an edited or removed migration, recorded in `<schema>.referral_migration`. It\nruns on one connection with the schema first in its search path, then puts that connection's search path back.\nReturns the names it applied. Run it as a deploy step, before the new code serves anyone.",
+          "examples": [
+            "await migrateReferral(database, { schema: \"platform\" }); // [\"0001-referral\"], or [] when up to date"
+          ],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "referral-migration",
+      "summary": "",
+      "exports": [
+        {
+          "name": "REFERRAL_MIGRATION_TABLE",
+          "kind": "constant",
+          "import": "@sharadox/referral-web-library/referral-migration",
+          "signatures": ["REFERRAL_MIGRATION_TABLE: \"referral_migration\""],
+          "summary": "The table that records which referral migrations a database has applied, in the referrals' schema.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "REFERRAL_TABLES",
+          "kind": "constant",
+          "import": "@sharadox/referral-web-library/referral-migration",
+          "signatures": [
+            "REFERRAL_TABLES: readonly [\"referral_code\", \"referral_code_link\", \"referral_code_coupon\", \"referral_code_discount_percentage\", \"referral_code_discount_amount\", \"referral_code_ea…"
+          ],
+          "summary": "Every table the referral migrations make (besides the migration records).",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "REFERRAL_OUTSIDE_REFERENCES",
+          "kind": "constant",
+          "import": "@sharadox/referral-web-library/referral-migration",
+          "signatures": ["REFERRAL_OUTSIDE_REFERENCES: readonly ReferralOutsideReference[]"],
+          "summary": "The columns naming another library's things by id, without a foreign key, so this library depends on no other\ndomain library: an application composing them (the platform's link migrations) adds the keys, each `RESTRICT`: a\nreferrer can't go while they have codes or payouts, and a payout's document file is kept while the payout names it.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "createReferralMigrations",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-migration",
+          "signatures": ["createReferralMigrations(properties?: ReferralMigrationOptions): Migration[]"],
+          "summary": "referral-web-library's migrations, forward only, for `migrate` (or `migrateReferral`, which runs them in the right\nschema): the referral tables in `schema`, then earned commissions adjustable until paid out (`0002-commission-adjust`), (`platform` unless told) with the audit columns referencing `actorTable`\n(`account.application_account`), the actor setting being `<schema>.actor`. The same options must be given every\ntime, or the migrations read as changed.",
+          "examples": ["await migrate(database, createReferralMigrations(), { table: REFERRAL_MIGRATION_TABLE });"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "ReferralMigrationOptions",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/referral-migration/type",
+          "signatures": ["interface ReferralMigrationOptions"],
+          "summary": "Where referral-web-library's tables go, and whom their audit columns name.",
+          "examples": [],
+          "members": [
+            {
+              "name": "schema",
+              "type": "string",
+              "optional": true,
+              "summary": "The schema of the tables (`platform` by default).",
+              "default": ""
+            },
+            {
+              "name": "actorTable",
+              "type": "string",
+              "optional": true,
+              "summary": "The table of whoever acts, which the audit columns reference (`account.application_account` by default).",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "ReferralOutsideReference",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/referral-migration/type",
+          "signatures": ["interface ReferralOutsideReference"],
+          "summary": "A column naming a thing of another library, which an application composing both may give a foreign key.",
+          "examples": [],
+          "members": [
+            {
+              "name": "table",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "column",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "references",
+              "type": "string",
+              "optional": false,
+              "summary": "The other library's table (`party`, `file`).",
+              "default": ""
+            },
+            {
+              "name": "onDelete",
+              "type": "\"restrict\"",
+              "optional": false,
+              "summary": "What the key does when the other thing goes: `restrict` (it can't go while this row names it).",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "referral-operation",
+      "summary": "",
+      "exports": [
+        {
+          "name": "createReferralOperations",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-operation",
+          "signatures": [
+            "createReferralOperations(options: ReferralOptions): { referral-code-list; referral-code-read; referral-code-create; referral-code-update; referral-code-disable; referral-code-enable; referral-code-check; commission-list; … 10 more }"
+          ],
+          "summary": "The referral operations, each declared once for an application's operation registry (its API routes, server\nactions, OpenAPI and `llms.txt`): `referral-code-*` (list, read, create, update, disable, enable, check),\n`commission-*` (list, read, cancel), `commission-payout-*` (list, read, create, document-set, pay, delete) and\n`referrer-summary-read`. Each names the way of the Action it needs; the application decides which Action\n(`referral` for staff; a referrer's own code and commissions: `own-referral`, scoped to their Parties), asks for a\nfresh Authentication where the configuration says (`referral:write`, the payouts), parses the input with `input`,\nand answers a `ReferralRefusal` as a refusal (`{ \"refused\": reason }`). Making, recomputing and earning commissions\nare not operations: the application's state machines call `createCommission`, `updateCommission` and\n`earnCommission` as the work moves. `options` are the company's currency, time zone, defaults, payouts and events.",
+          "examples": [
+            "const operations = createReferralOperations(options);\nconst check = operations[\"referral-code-check\"];\nconst answer = await check.run(database, check.input.parse(body));"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "ReferralOperationWay",
+          "kind": "type",
+          "import": "@sharadox/referral-web-library/referral-operation/type",
+          "signatures": ["type ReferralOperationWay = \"create\" | \"read\" | \"write\" | \"delete\""],
+          "summary": "The four ways of an Action in the account system.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "ReferralOperation",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/referral-operation/type",
+          "signatures": ["interface ReferralOperation"],
+          "summary": "One operation an API (and an agent) can call, declared once: its name (`<object>-<verb>`, served at\n`/api/<object>/<verb>`), the way of the Action it needs (the application picks the Action: `referral` for staff, a\nreferrer's `own-referral`, scoped to their Parties), what it does, its input and output schemas, and what runs it\nwith the parsed input.",
+          "examples": [],
+          "members": [
+            {
+              "name": "name",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "way",
+              "type": "ReferralOperationWay",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "description",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "input",
+              "type": "Input",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "output",
+              "type": "Output",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "run",
+              "type": "(database: Kysely<ReferralDatabase>, input: output<Input>) => Promise<output<Output>>",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "referral-refusal",
+      "summary": "",
+      "exports": [
+        {
+          "name": "ReferralRefusal",
+          "kind": "class",
+          "import": "@sharadox/referral-web-library/referral-refusal",
+          "signatures": ["class ReferralRefusal extends Error"],
+          "summary": "What a referral function throws when it refuses: an expected answer for the caller (an API's 400 or 409, a screen's\nnotification), never a crash.",
+          "examples": ["throw new ReferralRefusal(\"referral-code-expired\");"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "isReferralRefusal",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-refusal",
+          "signatures": ["isReferralRefusal(error: unknown): error is ReferralRefusal"],
+          "summary": "Whether something thrown is a `ReferralRefusal`.",
+          "examples": ["if (isReferralRefusal(error)) return { refused: error.reason };"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "ReferralRefusalReason",
+          "kind": "type",
+          "import": "@sharadox/referral-web-library/referral-refusal/type",
+          "signatures": [
+            "type ReferralRefusalReason = \"referral-code-missing\" | \"commission-missing\" | \"commission-payout-missing\" | \"code-invalid\" | \"code-taken\" | \"ways-invalid\" | \"value-invalid\" | \"amount-invali…"
+          ],
+          "summary": "Why a referral function refused (a reason key; words for it come from `REFERRAL_WORDS` or the application):\n\n- `referral-code-missing`, `commission-missing`, `commission-payout-missing`: no such thing;\n- `code-invalid`: not 4 to 20 letters and digits; `code-taken`: another code is the same (whatever the case);\n- `ways-invalid`: no way, or one that isn't; `value-invalid`: a percentage outside 0–100%, an amount below zero or\n  in another currency; `amount-invalid`: a base that isn't whole cents of zero or more in the company's currency;\n  `date-invalid`, `use-limit-invalid` (a whole number above zero), `reason-invalid`, `document-number-invalid`;\n- `referral-code-disabled`, `referral-code-expired`, `referral-code-used-up`: the code can't refer now;\n  `referral-code-own`: the client is the code's referrer; `referral-code-way-refused`: the code doesn't allow the\n  way it came (a code that can't be typed, or a link for a coupon-only code);\n- `commission-earned`: earned already (no more recomputing); `commission-canceled`; `commission-in-payout`: in a\n  payout (delete the payout first); `commission-not-earned`: not yet earned; `commission-other-referrer`: a\n  commission of another referrer; `commissions-invalid`: none, too many, or one twice;\n- `payout-kind-refused`: the company doesn't pay that way; `payout-paid`: paid already, so fixed;\n  `payout-document-missing`: a cash payout needs the referrer's document before it is paid.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "referral-remember",
+      "summary": "",
+      "exports": [
+        {
+          "name": "rememberReferralCode",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-remember",
+          "signatures": ["rememberReferralCode(code: string, options: ReferralRememberOptions): boolean"],
+          "summary": "Remembers, in the browser, a code that arrived by link, when the visitor allowed the cookie's consent category\n(consent-web-library's `hasConsent`): answers whether it did. Without consent nothing is kept, and the code still\ntravels in the address to the form or quotation it leads to.",
+          "examples": [
+            "rememberReferralCode(\"ANA2027\", { consent: { configuration: CONSENT, category: \"preferences\" }, days: 90, domain: \"luispiresdecor.com\" });"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "readRememberedReferralCode",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-remember",
+          "signatures": ["readRememberedReferralCode(options?: Pick<ReferralCookieOptions, \"name\">): string | null"],
+          "summary": "The code remembered in the browser, or null.",
+          "examples": ["const code = readRememberedReferralCode(); // fills the contact form's code"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "forgetReferralCode",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-remember",
+          "signatures": ["forgetReferralCode(options?: ReferralCookieOptions): void"],
+          "summary": "Forgets the code remembered in the browser (the visitor withdrew consent, or cleared the code).",
+          "examples": ["forgetReferralCode({ domain: \"luispiresdecor.com\" });"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "ReferralConsent",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/referral-remember/type",
+          "signatures": ["interface ReferralConsent"],
+          "summary": "Which consent the remembered code needs: the site's consent configuration and the category the cookie is in.",
+          "examples": [],
+          "members": [
+            {
+              "name": "configuration",
+              "type": "ConsentConfiguration",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "category",
+              "type": "string",
+              "optional": false,
+              "summary": "The category key (`preferences`, `referral`…); a required one needs no answer.",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "ReferralRememberOptions",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/referral-remember/type",
+          "signatures": ["interface ReferralRememberOptions extends ReferralCookieOptions"],
+          "summary": "How a code that arrived by link is remembered in the browser.",
+          "examples": [],
+          "members": [
+            {
+              "name": "consent",
+              "type": "ReferralConsent",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "days",
+              "type": "number",
+              "optional": false,
+              "summary": "How long it is remembered (the company's `linkRememberDays`, LPD 90).",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "referral-tone",
+      "summary": "",
+      "exports": [
+        {
+          "name": "REFERRAL_CODE_TONE",
+          "kind": "constant",
+          "import": "@sharadox/referral-web-library/referral-tone",
+          "signatures": ["REFERRAL_CODE_TONE: Record<ReferralCodeState, StatusTone>"],
+          "summary": "Each code state's badge tone.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "COMMISSION_TONE",
+          "kind": "constant",
+          "import": "@sharadox/referral-web-library/referral-tone",
+          "signatures": ["COMMISSION_TONE: Record<CommissionState, StatusTone>"],
+          "summary": "Each commission state's badge tone.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "COMMISSION_PAYOUT_TONE",
+          "kind": "constant",
+          "import": "@sharadox/referral-web-library/referral-tone",
+          "signatures": ["COMMISSION_PAYOUT_TONE: Record<CommissionPayoutState, StatusTone>"],
+          "summary": "Each payout state's badge tone.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "referral-value",
+      "summary": "",
+      "exports": [
+        {
+          "name": "isPercentage",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-value",
+          "signatures": ["isPercentage(value: ReferralValue): value is { basisPoints: number }"],
+          "summary": "Whether a value is a percentage (else a fixed amount).",
+          "examples": ["isPercentage({ basisPoints: 500 }); // true"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "checkReferralValue",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-value",
+          "signatures": ["checkReferralValue(value: ReferralValue, currency: string): ReferralValue"],
+          "summary": "A value checked: a percentage of 0 to 10,000 basis points (whole), or an amount of whole minor units, zero or more,\nin the company's currency. Refuses `value-invalid` otherwise.",
+          "examples": ["checkReferralValue({ basisPoints: 500 }, \"EUR\"); // { basisPoints: 500 }"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "calculateReferralDiscount",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-value",
+          "signatures": ["calculateReferralDiscount(discount: ReferralValue, total: Money): Money"],
+          "summary": "What the arriving client gets off a total (the work's total after its other discounts, as the client sees it): a\npercentage of it, rounded half up to the cent, or the fixed amount, never more than the total (it never goes below\nzero). Zero takes nothing off.",
+          "examples": ["calculateReferralDiscount({ basisPoints: 500 }, createMoney(88_531, \"EUR\")); // 44,27 €"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "calculateCommissionAmount",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-value",
+          "signatures": ["calculateCommissionAmount(earning: ReferralValue, base: Money): Money"],
+          "summary": "What the referrer earns on one referral, from its base (the work's total after every discount, the referral's\nincluded, without tax): a percentage of it, rounded half up to the cent, or the fixed amount once, never more than\nthe base. Zero earns nothing (and makes no commission).",
+          "examples": [
+            "calculateCommissionAmount({ amount: createMoney(5000, \"EUR\") }, createMoney(3000, \"EUR\")); // 30,00 €"
+          ],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "referral-words",
+      "summary": "",
+      "exports": [
+        {
+          "name": "REFERRAL_WORDS",
+          "kind": "constant",
+          "import": "@sharadox/referral-web-library/referral-words",
+          "signatures": [
+            "REFERRAL_WORDS: { common; way; codeState; commissionState; payoutState; code; commission; payout; … 3 more }"
+          ],
+          "summary": "Every word of the referral screens, in English and European Portuguese: Title Case for labels, buttons and headings\n(Portuguese with its small words in lowercase), sentences for the rest. Nothing here names a company.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "REFERRAL_LOCALE_TAGS",
+          "kind": "constant",
+          "import": "@sharadox/referral-web-library/referral-words",
+          "signatures": ["REFERRAL_LOCALE_TAGS: Record<ReferralLocale, string>"],
+          "summary": "The language tags the screens format with (money, days, percentages).",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "say",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-words",
+          "signatures": ["say(text: ReferralText, locale: ReferralLocale, values?: Record<string, string>): string"],
+          "summary": "A text in a language, its `{placeholders}` filled.",
+          "examples": ["say(REFERRAL_WORDS.code.off, \"en\", { value: \"5%\" }); // \"5% Off\""],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "explainReferralRefusal",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-words",
+          "signatures": [
+            "explainReferralRefusal(refusal: ScreenRefusal, locale: ReferralLocale, words?: Readonly<Record<string, ReferralText>>): string"
+          ],
+          "summary": "The words of a refusal's reason (a referral function's, or the application's own when it passes `words`), or the\nreason itself when there are none.",
+          "examples": [
+            "explainReferralRefusal({ reason: \"referral-code-way-refused\" }, \"en\"); // \"This code can't be typed.\""
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "formatReferralValue",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-words",
+          "signatures": ["formatReferralValue(value: ReferralValue, locale: ReferralLocale): string"],
+          "summary": "A value in words: a percentage (\"5%\", \"12,5%\") or an amount (\"25,00 €\").",
+          "examples": ["formatReferralValue({ basisPoints: 1250 }, \"pt\"); // \"12,5%\""],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "discountWords",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-words",
+          "signatures": ["discountWords(discount: ReferralValue, locale: ReferralLocale): string"],
+          "summary": "What a code gives the client, in words (\"5% Off\", \"No Discount\").",
+          "examples": ["discountWords({ amount: createMoney(2500, \"EUR\") }, \"en\"); // \"€25.00 Off\""],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "earningWords",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-words",
+          "signatures": ["earningWords(earning: ReferralValue, locale: ReferralLocale): string"],
+          "summary": "What a code earns its referrer, in words (\"Earns 5%\", \"Earns Nothing\").",
+          "examples": ["earningWords({ basisPoints: 500 }, \"pt\"); // \"Ganha 5%\""],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "wayWords",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-words",
+          "signatures": ["wayWords(way: ReferralWay, locale: ReferralLocale): string"],
+          "summary": "A way's words.",
+          "examples": ["wayWords(\"coupon\", \"en\"); // \"Typed as a Coupon\""],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "stateWords",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-words",
+          "signatures": [
+            "stateWords(thing: \"commission\" | \"code\" | \"payout\", state: \"pending\" | \"earned\" | \"in-payout\" | \"paid\" | \"canceled\" | \"unpaid\" | \"active\" | \"disabled\" | \"expired\", locale: ReferralLocale): string"
+          ],
+          "summary": "A code state's, a commission state's or a payout state's words.",
+          "examples": ["stateWords(\"commission\", \"in-payout\", \"en\"); // \"Being Paid\""],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "formatDay",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-words",
+          "signatures": ["formatDay(day: string, locale: ReferralLocale): string"],
+          "summary": "A day (`yyyy-mm-dd`) in words.",
+          "examples": ["formatDay(\"2027-12-31\", \"en\"); // \"31 Dec 2027\""],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "dateFieldWords",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-words",
+          "signatures": ["dateFieldWords(locale: ReferralLocale): DateFieldWords"],
+          "summary": "A date field's words.",
+          "examples": ["<DateField words={dateFieldWords(\"pt\")} … />"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "numberFieldWords",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-words",
+          "signatures": ["numberFieldWords(locale: ReferralLocale): NumberFieldWords"],
+          "summary": "A number field's words.",
+          "examples": ["<NumberField words={numberFieldWords(\"en\")} … />"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "ReferralLocale",
+          "kind": "type",
+          "import": "@sharadox/referral-web-library/referral-words/type",
+          "signatures": ["type ReferralLocale = \"en\" | \"pt\""],
+          "summary": "The languages the referral screens speak.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "ReferralText",
+          "kind": "type",
+          "import": "@sharadox/referral-web-library/referral-words/type",
+          "signatures": ["type ReferralText = Record<ReferralLocale, string>"],
+          "summary": "One text in every language of the screens.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "referral-write",
+      "summary": "",
+      "exports": [
+        {
+          "name": "companyToday",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-write",
+          "signatures": ["companyToday(options: Pick<ReferralOptions, \"timeZone\" | \"now\">): string"],
+          "summary": "Today in the company's time zone (`yyyy-mm-dd`), by the options' clock.",
+          "examples": ["companyToday({ timeZone: \"Europe/Lisbon\" }); // \"2027-01-05\""],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "checkBase",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-write",
+          "signatures": ["checkBase(money: Money, options: Pick<ReferralOptions, \"currency\">): Money"],
+          "summary": "An amount of whole cents, zero or more, in the company's currency. Refuses `amount-invalid` otherwise.",
+          "examples": ["checkBase(createMoney(68_376, \"EUR\"), options); // 68376 cents"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "checkDay",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-write",
+          "signatures": ["checkDay(day: string): string"],
+          "summary": "A real calendar day as `yyyy-mm-dd`. Refuses `date-invalid` otherwise.",
+          "examples": ["checkDay(\"2027-02-30\"); // throws"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "checkText",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-write",
+          "signatures": ["checkText(text: string, maximum: number, reason: ReferralRefusalReason): string"],
+          "summary": "A text a person typed, trimmed, from 1 to `maximum` characters. Refuses `reason` otherwise.",
+          "examples": ["checkText(\" Refunded. \", 2000, \"reason-invalid\"); // \"Refunded.\""],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "announce",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referral-write",
+          "signatures": [
+            "announce(transaction: Kysely<ReferralDatabase>, options: ReferralOptions, event: ReferralEvent): Promise<void>"
+          ],
+          "summary": "Tells the application what happened, in the change's transaction.",
+          "examples": ["await announce(transaction, options, { name: \"commission-earned\", commissionId });"],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "referrer-summary-read",
+      "summary": "",
+      "exports": [
+        {
+          "name": "readReferrerSummary",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/referrer-summary-read",
+          "signatures": [
+            "readReferrerSummary(database: Kysely<ReferralDatabase>, properties: { referrerPartyId: string }, options: Pick<ReferralOptions, \"currency\">): Promise<ReferrerSummary>"
+          ],
+          "summary": "A referrer's totals: pending, earned (not yet in a payout), in unpaid payouts, and paid (in cash or as credit, and\nwhat cash withheld). For \"Your Referrals\" and the staff's referrer page.",
+          "examples": ["const { earned, paid } = await readReferrerSummary(database, { referrerPartyId }, options);"],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "section-frame",
+      "summary": "",
+      "exports": [
+        {
+          "name": "SectionFrame",
+          "kind": "component",
+          "import": "@sharadox/referral-web-library/section-frame",
+          "signatures": ["SectionFrame(properties: SectionFrameProperties): Element"],
+          "summary": "A section of cards: its heading and its actions on one line (wrapping on a narrow screen), then its cards, never\ninside a card of its own (a card holding cards squeezes them on a phone).",
+          "examples": [
+            "<SectionFrame title=\"Referral Codes\" description=\"Codes people share with friends.\" action={<Button>Add Code</Button>}><ul>…</ul></SectionFrame>"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "SectionFrameProperties",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/section-frame/type",
+          "signatures": ["interface SectionFrameProperties"],
+          "summary": "",
+          "examples": [],
+          "members": [
+            {
+              "name": "title",
+              "type": "string | undefined",
+              "optional": false,
+              "summary": "The section's heading (\"Referral Codes\"), a level 3 heading under the page's section; none (undefined) when\nthe page's section heading already says it.",
+              "default": ""
+            },
+            {
+              "name": "description",
+              "type": "ReactNode",
+              "optional": false,
+              "summary": "What the section holds and what it is for, under its heading, in plain words (undefined with no title).",
+              "default": ""
+            },
+            {
+              "name": "action",
+              "type": "ReactNode",
+              "optional": true,
+              "summary": "Buttons for the whole section (Add Code, Pay Selected), beside the heading, under it when both don't fit.",
+              "default": ""
+            },
+            {
+              "name": "children",
+              "type": "ReactNode",
+              "optional": false,
+              "summary": "The section's cards (or its skeleton or empty state).",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "test-referral-configuration",
+      "summary": "",
+      "exports": [
+        {
+          "name": "TEST_REFERRAL_OPTIONS",
+          "kind": "constant",
+          "import": "@sharadox/referral-web-library/test-referral-configuration",
+          "signatures": ["TEST_REFERRAL_OPTIONS: ReferralOptions"],
+          "summary": "Referral options for tests: euros, Lisbon, a clock fixed at 5 January 2027 at 10:00 UTC, new codes allowing both ways\nwith 5% off and 5% earned, both payout kinds, 23% withheld from cash, and no referral counted yet. Spread it and\nchange what a test needs.",
+          "examples": [
+            "await createReferralCode(database, { referrerPartyId }, { ...TEST_REFERRAL_OPTIONS, onEvent });"
+          ],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "test-referral-database",
+      "summary": "",
+      "exports": [
+        {
+          "name": "createTestReferralDatabase",
+          "kind": "function",
+          "import": "@sharadox/referral-web-library/test-referral-database",
+          "signatures": ["createTestReferralDatabase(): Promise<TestReferralDatabase>"],
+          "summary": "A Postgres in memory (PGlite) with the referral tables migrated into `platform`, the connection looking there first,\nand a stand-in for the account system's `account.application_account` (an id): for this library's tests, and for\nany application's tests of referrals without the account system. Needs `@electric-sql/pglite`.",
+          "examples": [
+            "const memory = await createTestReferralDatabase();\nconst code = await createReferralCode(memory.database, input, options);\nawait memory.close();"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "TestReferralDatabase",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/test-referral-database/type",
+          "signatures": ["interface TestReferralDatabase extends MemoryDatabase<ReferralDatabase>"],
+          "summary": "A migrated referral database in memory, with a stand-in for the account system's actor table.",
+          "examples": [],
+          "members": [
+            {
+              "name": "createActor",
+              "type": "() => Promise<string>",
+              "optional": false,
+              "summary": "Adds a row to the stand-in `account.application_account` (whoever acts, for the audit columns), returning its id.",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "your-referral-section",
+      "summary": "",
+      "exports": [
+        {
+          "name": "YourReferralSection",
+          "kind": "component",
+          "import": "@sharadox/referral-web-library/your-referral-section",
+          "signatures": ["YourReferralSection(properties: YourReferralSectionProperties): Element"],
+          "summary": "Your Referrals, the referrer's own section: their active codes (each with a copy button when it may be typed, its\nlink with a copy button when it may arrive by link, what it gives and what they earn, its last day), or Ask for a Code\nwhen they have none (shown when `onAsk` is given); then their totals: not yet earned, earned, being paid, paid and\ntax withheld. Each part shows at once and streams its values in. Their commissions and payouts are\n`CommissionSection` and `CommissionPayoutSection` without actions, beside it.",
+          "examples": [
+            "<YourReferralSection locale=\"pt\" codes={codes()} summary={summary()} linkAddress={(code) => writeReferralAddress(home, code.code)} onAsk={ask} />"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "YourReferralSectionProperties",
+          "kind": "interface",
+          "import": "@sharadox/referral-web-library/your-referral-section/type",
+          "signatures": ["interface YourReferralSectionProperties"],
+          "summary": "",
+          "examples": [],
+          "members": [
+            {
+              "name": "locale",
+              "type": "ReferralLocale",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "codes",
+              "type": "readonly ReferralCode[] | Promise<readonly ReferralCode[]>",
+              "optional": false,
+              "summary": "The referrer's own codes (`referral-code-list` with their party), or their promise.",
+              "default": ""
+            },
+            {
+              "name": "summary",
+              "type": "ReferrerSummary | Promise<ReferrerSummary>",
+              "optional": false,
+              "summary": "The referrer's totals (`referrer-summary-read`), or their promise.",
+              "default": ""
+            },
+            {
+              "name": "linkAddress",
+              "type": "(code: ReferralCode) => string",
+              "optional": true,
+              "summary": "Each code's link (`writeReferralAddress`).",
+              "default": ""
+            },
+            {
+              "name": "onAsk",
+              "type": "() => Promise<ScreenAnswer>",
+              "optional": true,
+              "summary": "Ask for a Code, shown when the referrer has no active code and this is given (a request to the company).",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    }
+  ]
+}
