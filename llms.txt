@@ -1,18 +1,463 @@
-# referral-web-library
+# @sharadox/referral-web-library
 
 > Referrals for web applications: referrers' codes, the discount a code gives, the commission it earns, and the commissions' payouts in cash or credit.
 
-This file describes the repository itself, for language models and agents.
+Full documentation: https://sharadox.com/en/documentation/referral-web-library
 
-- Repository: https://github.com/Sharadox/referral-web-library (Sharadox organization; main branch `index`, work on `<feature>.development` → `development` → `index`)
-- Agents: AGENTS.md (purpose, layout, commands, rules, how its specialist agent works); the workspace guide is https://github.com/Sharadox/sharadox-tool/blob/index/AGENTS.md
-- Commands: pnpm install, pnpm test:unit, pnpm build, pnpm lint, pnpm type-check, pnpm verify
-- License: Sharadox Open Source License (Licença de Código Aberto Sharadox) 0.3.0; LICENSE.md links the binding Portuguese text (source/license/portuguese.md) and the English translation (source/license/english.md)
-- Purpose: referral codes arriving by link (?referral=CODE), typed as a coupon, or both; the client's discount and the referrer's earning each a percentage (basis points) or a fixed amount, zero allowed; last day and use limit; commissions (pending → earned → in-payout → paid, or canceled with a reason) keeping the earning they were made with; payouts of one referrer's earned commissions in cash (withholding, net, the referrer's document required before paid) or credit; screens (en, pt)
-- Tables (schema platform, records in platform.referral_migration): referral_code (+ _link/_coupon, _discount_percentage/_discount_amount, _earning_percentage/_earning_amount, _expiry, _use_limit, _disabled), commission (+ _earning_percentage/_earning_amount, _earned, _canceled), commission_payout (+ _cash/_credit, _document, _paid), commission_payout_line; party and file ids have no key (REFERRAL_OUTSIDE_REFERENCES)
-- Rules: ReferralOptions { currency, timeZone, now?, defaults?, payoutKinds?, withholdingBasisPoints?, countUses?, random?, onEvent? }; onEvent runs in the change's transaction; functions throw ReferralRefusal { reason }
-- Functions: createReferralCode, updateReferralCode, disableReferralCode, enableReferralCode, readReferralCode, listReferralCodes, checkReferralCode; createCommission, updateCommission, adjustCommission (after a refund, until paid out), recomputeCommission, earnCommission, cancelCommission, readCommission, listCommissions; createCommissionPayout, setCommissionPayoutDocument, payCommissionPayout, deleteCommissionPayout, readCommissionPayout, listCommissionPayouts, readReferrerSummary; calculateReferralDiscount, calculateCommissionAmount
-- Operations: createReferralOperations(options) → referral-code-list/read/create/update/disable/enable/check, commission-list/read/cancel, commission-payout-list/read/create/document-set/pay/delete, referrer-summary-read ({ name, way, description, input, output, run } with zod); commissions are made, updated and earned by the application's state machine, not by operations
-- Link and consent: readReferralCodeFromAddress, writeReferralAddress; the cookie `referral` (Domain=<company domain>) is written only with consent (consent-web-library's hasConsent on the category the site names): rememberReferralCode, readRememberedReferralCode, forgetReferralCode, and the ReferralLinkRemember component
-- Screens: ReferralCodeSection/Card/Form, CommissionSection/Card, CommissionPayoutSection/Card (document upload is a render prop), YourReferralSection, ReferralCodeField
-- Tests: createTestReferralDatabase() (PGlite, createActor), TEST_REFERRAL_OPTIONS (EUR, Lisbon, 5%/5%, 23% withholding)
+Referrals for web applications: referrers' codes, the discount a code gives the client it brings, the commission it
+earns the referrer, and the commissions' payouts in cash or credit, with the referrer's document.
+
+- **As generic as possible:** a code may arrive by link (`?referral=ANA2027`), typed as a coupon, or both; the client
+  gets a percentage or a fixed amount off, and the referrer earns a percentage or a fixed amount, each zero allowed. A
+  code may have a last day and a use limit. Nothing names a company: the company's rules are `ReferralOptions`
+  (currency, time zone, default terms, payout kinds, withholding, how uses are counted).
+- **Commissions** are made from a base (the work's total after every discount, without tax), stay pending until the
+  application earns them (the work is paid) and may be canceled with a reason. Each keeps the earning it was made with,
+  so changing a code later changes no commission already made.
+- **Payouts** group one referrer's earned commissions, paid in cash (with the withholding taken off, and only once the
+  referrer's document is set: a receipt, a green receipt, an invoice) or as credit. A paid payout never changes.
+- **Money** is `@sharadox/money-web-library`'s `Money` (whole minor units and a currency); percentages are basis
+  points (500 is 5%), rounded half up. Never a float.
+- **The Database rules:** Postgres tables built with `@sharadox/database-web-library`'s helpers: UUIDv7 ids, the audit
+  columns on every table, one table per type (a code's ways, a discount's and an earning's kind, a payout's kind),
+  presence tables for facts (disabled, earned, canceled, paid…), and triggers that refuse at commit what may not be
+  (a commission above its base, a payout that doesn't add up to its commissions, cash paid without a document).
+- **No other domain library:** referrers are party-web-library's Parties and documents file-web-library's files, named
+  by id only (`REFERRAL_OUTSIDE_REFERENCES`); the application composing them adds the foreign keys. Jobs, invoices,
+  credits and emails are the application's: every change calls the injected `onEvent` in its own transaction. Only
+  file-web-library's `FileLink` is imported (the document's link, which never prefetches the stored file).
+- **Agent-first:** every action is a declared operation (`createReferralOperations`) with zod schemas.
+- **Screens** in English and Portuguese, made of `@sharadox/interface-web-library`'s pieces: the staff's Referral
+  Codes, Commissions and Payouts sections, the referrer's Your Referrals, and the coupon field of a quotation page or a
+  contact form.
+- **Consent:** the code that arrived by link is remembered in a cookie only once the visitor has consented to the
+  category the site names, through `@sharadox/consent-web-library` (and forgotten when they withdraw it).
+
+## Configuration
+
+Where the tables go is given to `migrateReferral`:
+
+| Option       | Default                       | Meaning                                                       |
+| ------------ | ----------------------------- | ------------------------------------------------------------- |
+| `schema`     | `platform`                    | The schema of the tables (made when missing)                  |
+| `actorTable` | `account.application_account` | Whoever acts, which the audit columns `created_by`… reference |
+
+Give the same options every time: the migrations are checksummed and recorded in `<schema>.referral_migration`. Who
+acts is the transaction setting `<schema>.actor` (account-web-library's `asActor` sets it); unset means a system job.
+The functions run with the schema first in the connection's search path (`createDatabase({ schema: "platform" })`).
+
+The functions take `ReferralOptions`:
+
+```ts
+const options: ReferralOptions = {
+  currency: "EUR",
+  timeZone: "Europe/Lisbon",
+  // A new code's terms, unless told: both ways, 5% off, 5% earned.
+  defaults: { ways: ["link", "coupon"], discount: { basisPoints: 500 }, earning: { basisPoints: 500 } },
+  payoutKinds: ["cash", "credit"],
+  // Taken off cash payouts (a receipt's withholding); none unless told. Ask the accountant.
+  withholdingBasisPoints: 2300,
+  // How many referrals a code has made (the platform's job_referral rows): for use limits.
+  countUses: (transaction, referralCodeId) => countJobReferrals(transaction, referralCodeId),
+  onEvent: async (event, transaction) => {
+    /* commission-earned: tell the referrer; commission-payout-paid with credit: add the credit… */
+  },
+};
+```
+
+| Option                   | Meaning                                                                                                     |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------- |
+| `currency`               | The company's currency: every amount is in it                                                               |
+| `timeZone`               | The company's time zone: "today" for last days and states                                                   |
+| `now`                    | The clock (tests)                                                                                           |
+| `defaults`               | A new code's ways, discount and earning (`DEFAULT_REFERRAL_TERMS` unless told: both ways, nothing, nothing) |
+| `payoutKinds`            | How payouts may pay (both unless told)                                                                      |
+| `withholdingBasisPoints` | What cash payouts withhold (0 unless told)                                                                  |
+| `countUses`              | How many referrals a code made; without it, a code with a use limit counts as used up                       |
+| `random`                 | The randomness of suggested codes (tests)                                                                   |
+| `onEvent`                | Told of every change, in the change's transaction                                                           |
+
+## The model
+
+| Thing         | Tables                                                                                                                                                                                   | States                                        |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
+| Referral code | `referral_code` (+ `_link`, `_coupon`: at least one; `_discount_percentage`/`_discount_amount`, `_earning_percentage`/`_earning_amount`: one each; `_expiry`, `_use_limit`, `_disabled`) | active, disabled, expired (past its last day) |
+| Commission    | `commission` (+ `_earning_percentage`/`_earning_amount`: the earning it was made with; `_earned`, `_canceled`)                                                                           | pending, earned, in-payout, paid, canceled    |
+| Payout        | `commission_payout` (+ `_cash` with withholding and net, or `_credit`; `_document`, `_paid`), `commission_payout_line` (one per commission)                                              | unpaid, paid                                  |
+
+A code is stored in capitals, unique whatever the case. `referral_code.referrer_party_id`,
+`commission_payout.referrer_party_id` and `commission_payout_document.file_id` name other libraries' things by id
+(`REFERRAL_OUTSIDE_REFERENCES`, each `restrict`).
+
+The flow, as the application runs it:
+
+1. **Arrive:** a visitor comes by link (`ReferralLinkRemember` remembers the code, with consent) or types the code
+   (`ReferralCodeField`). The server checks it with `checkReferralCode` (`referral-code-check`): the way it arrived,
+   disabled, expired, used up, the client's own. The discount is `calculateReferralDiscount(code.discount, total)`.
+2. **Make the commission:** when the work is accepted, `createCommission(database, { referralCodeId, baseAmount })`
+   (none when it comes to zero); `updateCommission` recomputes it while pending if the total changes, and `adjustCommission` (`commission-adjust`) after a refund, earned too, until it is in a payout.
+3. **Earn it** when the work is paid: `earnCommission`; or cancel it (`cancelCommission`, with a reason).
+4. **Pay out** one referrer's earned commissions: `createCommissionPayout` (cash or credit), the referrer's document
+   (`setCommissionPayoutDocument`), then `payCommissionPayout`. An unpaid payout may be deleted, freeing its
+   commissions.
+
+## For the owner and the lawyer
+
+- **The referral cookie** is treated as needing consent (the site names the category) until the lawyer says it is
+  strictly necessary or not.
+- **Credit payouts:** how a credit is taxed and invoiced (a discount on the next invoice or a separate document).
+- **Cash payouts:** which document a referrer gives (receipt, green receipt, invoice) and the withholding rate, by
+  the referrer's situation; the library takes one rate in options.
+
+## Install
+
+```sh
+pnpm add @sharadox/referral-web-library
+```
+
+## API
+
+Each export in a line: its signature and the first sentence of its JSDoc. Its properties, examples and the rest of its words: https://sharadox.com/en/documentation/referral-web-library.
+
+### `@sharadox/referral-web-library/commission-adjust`
+
+- `adjustCommission(database: Kysely<ReferralDatabase>, properties: { commissionId: string; baseAmount: Money }, options: ReferralOptions): Promise<Commission>`: Recomputes a commission on a new base after the work's money moved back (a refund): pending or already earned, with the earning it was made with, its state kept; it may become zero.
+
+### `@sharadox/referral-web-library/commission-cancel`
+
+- `cancelCommission(database: Kysely<ReferralDatabase>, properties: { commissionId: string; reason: string }, options: ReferralOptions): Promise<Commission>`: Cancels a commission, with why (the work was canceled, or refunded beyond what was earned): pending or earned, it will never be paid.
+
+### `@sharadox/referral-web-library/commission-card`
+
+- `CommissionCard(properties: CommissionCardProperties): Element`: One commission on a card: its state, amount, the base it was taken from and the earning it was made with, its referrer when named; for staff, a Select checkbox while earned (for a payout) and Cancel Commission (with a reason, while pending or earned), shown when their handlers are given.
+- `interface CommissionCardProperties`
+
+### `@sharadox/referral-web-library/commission-create`
+
+- `createCommission(database: Kysely<ReferralDatabase>, properties: CommissionCreateInput, options: ReferralOptions): Promise<Commission | null>`: Makes a referral's commission, pending until earned: the code's earning now (kept on the commission, so later changes to the code don't move it) applied to the base.
+- `interface CommissionCreateInput`: A referral's commission to make: the code that referred, and the base its earning is taken from.
+
+### `@sharadox/referral-web-library/commission-earn`
+
+- `earnCommission(database: Kysely<ReferralDatabase>, properties: { commissionId: string }, options: ReferralOptions): Promise<Commission>`: Earns a pending commission: the work reached the company's moment (paid in full, or delivered).
+
+### `@sharadox/referral-web-library/commission-list`
+
+- `listCommissions(database: Kysely<ReferralDatabase>, properties: CommissionListInput, options: Pick<ReferralOptions, "currency">): Promise<Page<Commission>>`: One page of commissions, newest first: a referrer's, a code's, a payout's, some by id (a job's, for the application), in a state, at most `limit` (100), after `cursor`.
+- `interface CommissionListInput extends PageInput`: Which commissions to list: a referrer's, a code's, a payout's, some by id, in a state; a page at a time.
+
+### `@sharadox/referral-web-library/commission-payout-card`
+
+- `CommissionPayoutCard(properties: CommissionPayoutCardProperties): Element`: One payout on a card: its state, total, how it pays (cash with what is withheld and paid out, or credit), the referrer's document (its number, and Open Document when its address is given) and its referrer when named; for staff, while unpaid, Set Document (the number, and the file through the application's upload), Mark Paid (cash only once the document is set) and Delete Payout, shown when their handlers are given.
+- `interface CommissionPayoutCardProperties`
+
+### `@sharadox/referral-web-library/commission-payout-create`
+
+- `createCommissionPayout(database: Kysely<ReferralDatabase>, properties: CommissionPayoutCreateInput, options: ReferralOptions): Promise<CommissionPayout>`: Gathers a referrer's earned commissions into one unpaid payout: in `cash` (the company's withholding rate taken from the total and recorded; paid once the referrer's document is set) or as `credit` (spent on the referrer's own work: the application records it as a payment by credit).
+- `interface CommissionPayoutCreateInput`: A payout to make: whose, which earned commissions, and how it pays.
+
+### `@sharadox/referral-web-library/commission-payout-delete`
+
+- `deleteCommissionPayout(database: Kysely<ReferralDatabase>, properties: { commissionPayoutId: string }, options: ReferralOptions): Promise<CommissionPayout>`: Deletes an unpaid payout (made by mistake): its commissions are earned and free again, and its document row goes (the document's file is the application's to delete: it is in the answer).
+
+### `@sharadox/referral-web-library/commission-payout-document-set`
+
+- `setCommissionPayoutDocument(database: Kysely<ReferralDatabase>, properties: CommissionPayoutDocumentSetInput, options: ReferralOptions): Promise<CommissionPayout>`: Sets (or replaces) the referrer's document on an unpaid payout: its number and its file.
+- `interface CommissionPayoutDocumentSetInput`: The referrer's document for a payout.
+
+### `@sharadox/referral-web-library/commission-payout-list`
+
+- `listCommissionPayouts(database: Kysely<ReferralDatabase>, properties: CommissionPayoutListInput, options: Pick<ReferralOptions, "currency">): Promise<Page<CommissionPayout>>`: One page of payouts, newest first: a referrer's, of a kind, in a state, at most `limit` (100), after `cursor`.
+- `interface CommissionPayoutListInput extends PageInput`: Which payouts to list: a referrer's, of a kind, in a state; a page at a time.
+
+### `@sharadox/referral-web-library/commission-payout-pay`
+
+- `payCommissionPayout(database: Kysely<ReferralDatabase>, properties: { commissionPayoutId: string }, options: ReferralOptions): Promise<CommissionPayout>`: Marks a payout paid: the cash net of withholding was transferred (it needs the referrer's document first), or the credit is now the referrer's to spend.
+
+### `@sharadox/referral-web-library/commission-payout-query`
+
+- `commissionPayoutState: RawBuilder<CommissionPayoutState>`: The payout's state: paid, or unpaid.
+- `selectCommissionPayouts(database: Kysely<ReferralDatabase>): SelectQueryBuilder<ReferralDatabase, "commission_payout", { id: string; amount: string | number | bigint; referrerPartyId: string; withholdingAmount: string | n…`: The query every payout read starts from, as `CommissionPayoutRow`s, to filter and order further.
+- `toCommissionPayout(row: CommissionPayoutRow, currency: string): CommissionPayout`: A row of `selectCommissionPayouts` as a `CommissionPayout` in the company's currency.
+- `lockCommissionPayout(transaction: Kysely<ReferralDatabase>, id: string, options: Pick<ReferralOptions, "currency">): Promise<CommissionPayout>`: Locks a payout for the rest of the transaction and reads it.
+- `interface CommissionPayoutRow`: A payout as `selectCommissionPayouts` reads it, before `toCommissionPayout`.
+
+### `@sharadox/referral-web-library/commission-payout-read`
+
+- `readCommissionPayout(database: Kysely<ReferralDatabase>, properties: { commissionPayoutId: string }, options: Pick<ReferralOptions, "currency">): Promise<CommissionPayout>`: Reads one payout.
+
+### `@sharadox/referral-web-library/commission-payout-section`
+
+- `CommissionPayoutSection(properties: CommissionPayoutSectionProperties): Element`: The Payouts section: one `CommissionPayoutCard` per payout, with the staff actions given (Set Document, Mark Paid, Delete Payout) or none for the referrer's own page.
+- `interface CommissionPayoutSectionProperties`
+
+### `@sharadox/referral-web-library/commission-query`
+
+- `commissionState: RawBuilder<CommissionState>`: The commission's state: canceled, paid (in a paid payout), in a payout, earned, or pending.
+- `selectCommissions(database: Kysely<ReferralDatabase>): SelectQueryBuilder<ReferralDatabase, "referral_code" | "commission", { code: string; amount: string | number | bigint; id: string; referralCodeId: string; refer…`: The query every commission read starts from, as `CommissionRow`s, to filter and order further.
+- `toCommission(row: CommissionRow, currency: string): Commission`: A row of `selectCommissions` as a `Commission` in the company's currency.
+- `readCommissionsById(database: Kysely<ReferralDatabase>, ids: readonly string[], options: Pick<ReferralOptions, "currency">): Promise<Commission[]>`: Reads commissions by id, in the order asked (missing ones left out).
+- `lockCommissions(transaction: Kysely<ReferralDatabase>, ids: readonly string[], options: Pick<ReferralOptions, "currency">): Promise<Commission[]>`: Locks commissions for the rest of the transaction (in id order, so two callers never wait on each other) and reads them in the order asked.
+- `interface CommissionRow`: A commission as `selectCommissions` reads it, before `toCommission`.
+
+### `@sharadox/referral-web-library/commission-read`
+
+- `readCommission(database: Kysely<ReferralDatabase>, properties: { commissionId: string }, options: Pick<ReferralOptions, "currency">): Promise<Commission>`: Reads one commission.
+
+### `@sharadox/referral-web-library/commission-recompute`
+
+- `recomputeCommission(transaction: Kysely<ReferralDatabase>, commission: Commission, base: Money, options: ReferralOptions): Promise<Commission>`: Inside the caller's transaction, a commission locked there gets its amount again on a new base (checked already), with the earning it was made with; tells the application `commission-updated` when the amount or base changed and answers the commission as it is now.
+
+### `@sharadox/referral-web-library/commission-section`
+
+- `CommissionSection(properties: CommissionSectionProperties): Element`: The Commissions section (staff): one `CommissionCard` per commission, newest first as listed; earned ones can be selected (one referrer's at a time) and paid together with Pay Selected, in cash or as credit as the company allows, and pending or earned ones canceled with a reason.
+- `interface CommissionSectionProperties`
+
+### `@sharadox/referral-web-library/commission-update`
+
+- `updateCommission(database: Kysely<ReferralDatabase>, properties: { commissionId: string; baseAmount: Money }, options: ReferralOptions): Promise<Commission>`: Recomputes a pending commission on a new base (a change order moved the work's total), with the earning it was made with; it may become zero, and grow again.
+
+### `@sharadox/referral-web-library/referral`
+
+- `REFERRAL_WAYS: readonly ["link", "coupon"]`: Every way a code may arrive, in their order.
+- `REFERRAL_ARRIVALS: readonly ["link", "coupon", "manual"]`: Every way a referral may have arrived.
+- `REFERRAL_CODE_STATES: readonly ["active", "disabled", "expired"]`: Every state of a code.
+- `COMMISSION_STATES: readonly ["pending", "earned", "in-payout", "paid", "canceled"]`: Every state of a commission, in the order of its life.
+- `COMMISSION_PAYOUT_KINDS: readonly ["cash", "credit"]`: Every way a payout may pay.
+- `COMMISSION_PAYOUT_STATES: readonly ["unpaid", "paid"]`: Every state of a payout.
+- `DEFAULT_REFERRAL_TERMS: ReferralTerms`: A new code's terms when the company says nothing: both ways, and nothing given or earned (zero is a value).
+- `REFERRAL_CODE_MINIMUM_LENGTH: 4`: The shortest and the longest code.
+- `REFERRAL_CODE_MAXIMUM_LENGTH: 20`
+- `REASON_MAXIMUM_LENGTH: 2000`: The longest reason (a commission canceled).
+- `DOCUMENT_NUMBER_MAXIMUM_LENGTH: 100`: The longest number of a referrer's document.
+- `REFERRAL_LINK_PARAMETER: "referral"`: The address parameter carrying a code unless the company says otherwise (`?referral=ANA2027`).
+- `type ReferralWay = "link" | "coupon"`: How a code may reach the company: `link` (an address carrying it, remembered for the visitor) or `coupon` (typed by the client).
+- `type ReferralArrival = ReferralWay | "manual"`: How a code reached one referral: by a `link`, typed as a `coupon`, or set by staff (`manual`, any code's way).
+- `type ReferralValue = { basisPoints: number } | { amount: Money }`: What a code gives the arriving client, or earns its referrer: a percentage in basis points (0–10,000: 500 is 5%), or a fixed amount (zero or more).
+- `interface ReferralTerms`: What a code gives, earns and allows, as a new code starts unless told otherwise.
+- `type ReferralCodeState = "active" | "disabled" | "expired"`: Where a code stands: `active`, `disabled` by staff, or `expired` (its last day is before today).
+- `interface ReferralCode`: A referrer's code.
+- `type CommissionState = "pending" | "earned" | "in-payout" | "paid" | "canceled"`: Where a commission stands: `pending` (made at acceptance, recomputed while the work changes), `earned` (the work reached the company's moment), `in-payout` (in a payout not yet paid), `paid`, or `canceled`.
+- `interface Commission`: The referrer's earning on one referral (one job, for the platform).
+- `type CommissionPayoutKind = "cash" | "credit"`: How a payout pays: `cash` (money, against the referrer's document, with the tax withheld) or `credit` (spent on the referrer's own work).
+- `type CommissionPayoutKindDetail = { type: "cash"; withholding: Money; net: Money } | { type: "credit" }`: How a payout pays, with what cash withholds.
+- `type CommissionPayoutState = "unpaid" | "paid"`: Where a payout stands: `unpaid` (made, waiting for its document or the money) or `paid`.
+- `interface CommissionPayoutDocument`: The referrer's document for a payout: the number of their invoice-receipt (an ato isolado or a recibo verde) and its file.
+- `interface CommissionPayout`: Earned commissions gathered into one payment to their referrer.
+- `interface ReferrerSummary`: A referrer's totals, for "Your Referrals".
+- `type ReferralEvent = { name: "referral-code-created" | "referral-code-updated" | "referral-code-disabled" | "referral-code-enabled"; referralCodeId: string } | { name: "commission-c…`: What happened, told to the application in the change's own transaction.
+- `interface ReferralOptions`: The company's referral rules.
+
+### `@sharadox/referral-web-library/referral-code-card`
+
+- `ReferralCodeCard(properties: ReferralCodeCardProperties): Element`: One referral code on a card: the code (with a copy button), its state, its referrer when named, how it may arrive, what it gives and earns ("5% Off", "Earns 5%"), its last day and use limit, and the referrer's link (with a copy button) when the code allows links; for staff, Edit (the form in place, then Save and Cancel), Disable and Enable, shown when their handlers are given.
+- `interface ReferralCodeCardProperties`
+
+### `@sharadox/referral-web-library/referral-code-check`
+
+- `checkReferralCode(database: Kysely<ReferralDatabase>, properties: ReferralCodeCheckInput, options: ReferralOptions): Promise<ReferralCode>`: Whether a code may refer now, as it came, answering the code when it may.
+- `interface ReferralCodeCheckInput`: A code to check before a referral is made with it.
+
+### `@sharadox/referral-web-library/referral-code-create`
+
+- `createReferralCode(database: Kysely<ReferralDatabase>, input: ReferralCodeCreateInput, options: ReferralOptions): Promise<ReferralCode>`: Creates a referrer's code: the code given (refused `code-invalid` unless 4 to 20 letters and digits; stored in capitals), or one suggested from the referrer's `name` (`ANA2027`), or a random one; its ways, discount and earning as given or the company's defaults (zero is a value); and its last day and use limit, when given.
+- `interface ReferralCodeCreateInput`: A new code: whose it is, and anything that differs from the company's defaults.
+
+### `@sharadox/referral-web-library/referral-code-disable`
+
+- `disableReferralCode(database: Kysely<ReferralDatabase>, properties: { referralCodeId: string }, options: ReferralOptions): Promise<ReferralCode>`: Disables a code: it refers nothing new (typed, it is refused; in a link, ignored), while what it already referred keeps its discount and commission.
+
+### `@sharadox/referral-web-library/referral-code-enable`
+
+- `enableReferralCode(database: Kysely<ReferralDatabase>, properties: { referralCodeId: string }, options: ReferralOptions): Promise<ReferralCode>`: Enables a disabled code again.
+
+### `@sharadox/referral-web-library/referral-code-field`
+
+- `ReferralCodeField(properties: ReferralCodeFieldProperties): Element`: The coupon field of a quotation page or a contact form: the visitor types a code (or finds the one remembered from a referral link already applied) and presses Apply; the site checks it (`onApply`), and the field shows what it gives ("5% Off") with Remove Code, or why it can't be used.
+- `interface ReferralCodeApplied`: What the field shows of a code applied: only its text and what it gives (never whose it is).
+- `interface ReferralCodeFieldProperties`
+
+### `@sharadox/referral-web-library/referral-code-form`
+
+- `ReferralCodeForm(properties: ReferralCodeFormProperties): Element`: A code's form, for a new code or an edited one: its text (left empty, one is made), how it may arrive (by link, typed as a coupon, or both), what the client gets and what the referrer earns (each a percentage or a fixed amount, zero allowed), its last day and use limit (both optional), and the referrer when `referrers` are given.
+- `interface ReferralCodeFormValue`: What the form sends: a code's text (none: one is made), ways, values and limits, and whose it is when asked.
+- `interface ReferralCodeFormProperties`
+
+### `@sharadox/referral-web-library/referral-code-list`
+
+- `listReferralCodes(database: Kysely<ReferralDatabase>, properties: ReferralCodeListInput, options: ReferralOptions): Promise<Page<ReferralCode>>`: One page of codes, newest first: a referrer's, some by id, in a state, at most `limit` (100), after `cursor`.
+- `interface ReferralCodeListInput extends PageInput`: Which codes to list: a referrer's, some by id, in a state; a page at a time.
+
+### `@sharadox/referral-web-library/referral-code-query`
+
+- `referralCodeState(today: string): RawBuilder<ReferralCodeState>`: The code's state on a day (`yyyy-mm-dd`): disabled, expired (its last day before that day), or active.
+- `selectReferralCodes(database: Kysely<ReferralDatabase>, today: string): SelectQueryBuilder<ReferralDatabase, "referral_code", { id: string; code: string; referrerPartyId: string; earningBasisPoints: number | null; earningAmount: str…`: The query every code read starts from, as `ReferralCodeRow`s on a day (for the expired state), to filter and order further.
+- `readValue(basisPoints: number | null, amount: string | number | bigint | null, currency: string): ReferralValue`: A value read from its two columns: a percentage when it has basis points, else an amount.
+- `toReferralCode(row: ReferralCodeRow, currency: string): ReferralCode`: A row of `selectReferralCodes` as a `ReferralCode` in the company's currency.
+- `readReferralCodesById(database: Kysely<ReferralDatabase>, ids: readonly string[], options: ReferralOptions): Promise<ReferralCode[]>`: Reads codes by id, in the order asked (missing ones left out).
+- `lockReferralCode(transaction: Kysely<ReferralDatabase>, id: string, options: ReferralOptions): Promise<ReferralCode>`: Locks a code for the rest of the transaction (changes to it, and referrals counted against its use limit, wait in line) and reads it.
+- `interface ReferralCodeRow`: A code as `selectReferralCodes` reads it, before `toReferralCode`.
+
+### `@sharadox/referral-web-library/referral-code-read`
+
+- `readReferralCode(database: Kysely<ReferralDatabase>, input: { referralCodeId: string } | { code: string }, options: ReferralOptions): Promise<ReferralCode>`: Reads one code, by its id or by its text (whatever the case it is typed in).
+
+### `@sharadox/referral-web-library/referral-code-section`
+
+- `ReferralCodeSection(properties: ReferralCodeSectionProperties): Element`: The Referral Codes section (staff): Add Code first (the code's form, with the referrer to choose when `referrers` are given), then one `ReferralCodeCard` per code, each with the actions given (Edit, Disable, Enable).
+- `interface ReferralCodeSectionProperties`
+
+### `@sharadox/referral-web-library/referral-code-terms`
+
+- `checkWays(ways: readonly string[]): ReferralWay[]`: A code's ways checked: at least one, each `link` or `coupon`, given once, in their order.
+- `writeWays(transaction: Kysely<ReferralDatabase>, referralCodeId: string, ways: readonly ReferralWay[]): Promise<void>`: Writes a code's ways in place of the ones it had (in the caller's transaction: the counts are checked at commit).
+- `writeValue(transaction: Kysely<ReferralDatabase>, referralCodeId: string, part: "discount" | "earning", value: ReferralValue, currency: string): Promise<void>`: Writes a code's discount or earning in place of the one it had: a percentage row or an amount row (in the caller's transaction: exactly one is checked at commit).
+- `writeLimits(transaction: Kysely<ReferralDatabase>, referralCodeId: string, limits: { expiryDate?: string | null; useLimit?: number | null }): Promise<void>`: Writes a code's last day (or none) and its use limit (or none) in place of what it had.
+
+### `@sharadox/referral-web-library/referral-code-text`
+
+- `normalizeReferralCode(text: string): string`: A code as stored and shown: trimmed, in capitals (codes are matched whatever the case they are typed in).
+- `isReferralCodeText(text: string): boolean`: Whether a text, once normalized, is a code: 4 to 20 plain letters and digits.
+- `suggestReferralCode(name: string, random?: () => number): string`: A code suggested from the referrer's name: its first word in plain capitals (accents dropped, up to 8 letters; `REF` without any), then four random digits.
+- `randomReferralCode(random?: () => number): string`: A random code of 8 capitals and digits (Crockford's base 32: no I, L, O or U).
+
+### `@sharadox/referral-web-library/referral-code-update`
+
+- `updateReferralCode(database: Kysely<ReferralDatabase>, properties: ReferralCodeUpdateInput, options: ReferralOptions): Promise<ReferralCode>`: Changes a code: its text, ways, discount, earning, last day or use limit, only what is given.
+- `interface ReferralCodeUpdateInput`: What changes on a code: only what is given (`null` removes a last day or a use limit).
+
+### `@sharadox/referral-web-library/referral-cookie`
+
+- `REFERRAL_COOKIE_NAME: "referral"`: The cookie keeping a code that arrived by link, unless told otherwise.
+- `writeReferralCookie(code: string, days: number, options?: ReferralCookieOptions): string`: The `Set-Cookie` value (or `document.cookie` text) remembering a code that arrived by link, for `days`, on the company's domain: a first-party cookie the visitor's later visits (the contact form, the quotation page) read.
+- `deleteReferralCookie(options?: ReferralCookieOptions): string`: The `Set-Cookie` value (or `document.cookie` text) that forgets the remembered code.
+- `readReferralCookie(header: string | null | undefined, options?: Pick<ReferralCookieOptions, "name">): string | null`: The remembered code from a `Cookie` header (or `document.cookie`), in capitals, or null when there is none or it isn't a code.
+- `interface ReferralCookieOptions`: Where the remembered code is kept: the cookie's name and the domain every site of the company shares.
+
+### `@sharadox/referral-web-library/referral-database`
+
+- `interface AuditColumns`: The four audit columns every table has, kept by the audit trigger.
+- `interface Row extends AuditColumns`: A row's own id: a UUIDv7 the database makes unless given.
+- `type AmountColumn = ColumnType<string | number | bigint, number, number>`: Whole cents in a `bigint` column: Postgres drivers read it back as text or a number (always read with `Number()`), and take a number.
+- `type DayColumn = ColumnType<Date | string, string, string>`: A day (`yyyy-mm-dd`).
+- `interface ReferralCodeTable extends Row`: A row's own id: a UUIDv7 the database makes unless given.
+- `interface ReferralCodeMark extends Row`: A table holding nothing but the code it marks (a way, or a fact).
+- `interface ReferralCodePercentageTable extends ReferralCodeMark`: A table holding nothing but the code it marks (a way, or a fact).
+- `interface ReferralCodeAmountTable extends ReferralCodeMark`: A table holding nothing but the code it marks (a way, or a fact).
+- `interface ReferralCodeExpiryTable extends ReferralCodeMark`: A table holding nothing but the code it marks (a way, or a fact).
+- `interface ReferralCodeUseLimitTable extends ReferralCodeMark`: A table holding nothing but the code it marks (a way, or a fact).
+- `interface CommissionTable extends Row`: A row's own id: a UUIDv7 the database makes unless given.
+- `interface CommissionMark extends Row`: A table holding nothing but the commission it marks (a fact).
+- `interface CommissionPercentageTable extends CommissionMark`: A table holding nothing but the commission it marks (a fact).
+- `interface CommissionAmountTable extends CommissionMark`: A table holding nothing but the commission it marks (a fact).
+- `interface CommissionCanceledTable extends CommissionMark`: A table holding nothing but the commission it marks (a fact).
+- `interface CommissionPayoutTable extends Row`: A row's own id: a UUIDv7 the database makes unless given.
+- `interface CommissionPayoutMark extends Row`: A table holding nothing but the payout it marks (a kind, or a fact).
+- `interface CommissionPayoutCashTable extends CommissionPayoutMark`: A table holding nothing but the payout it marks (a kind, or a fact).
+- `interface CommissionPayoutDocumentTable extends CommissionPayoutMark`: A table holding nothing but the payout it marks (a kind, or a fact).
+- `interface CommissionPayoutLineTable extends CommissionPayoutMark`: A table holding nothing but the payout it marks (a kind, or a fact).
+- `interface ReferralDatabase`: The referral tables, as Kysely sees them (the schema first in the search path).
+
+### `@sharadox/referral-web-library/referral-link`
+
+- `readReferralCodeFromAddress(address: string | URL, parameter?: string): string | null`: The code an address carries in its parameter (`?referral=ANA2027`), in capitals, or null when it carries none, or something that isn't a code (the address is never trusted further than that: whether the code exists and allows links is `checkReferralCode`'s).
+- `writeReferralAddress(address: string | URL, code: string, parameter?: string): string`: An address carrying a code in its parameter, in place of any it carried: a referrer's link.
+
+### `@sharadox/referral-web-library/referral-link-remember`
+
+- `ReferralLinkRemember(properties: ReferralLinkRememberProperties): null`: Remembers the code a visitor's address carries (`?referral=ANA2027`), on every site of the company, once they allow the cookie's consent category: at once if they already did, or as soon as they answer (consent-web-library's `CONSENT_CHANGE_EVENT`).
+- `interface ReferralLinkRememberProperties extends ReferralRememberOptions`: How a code that arrived by link is remembered in the browser.
+
+### `@sharadox/referral-web-library/referral-migrate`
+
+- `migrateReferral(database: Kysely<Schema>, options?: ReferralMigrationOptions): Promise<string[]>`: Brings the referral tables up to date in their schema (`platform` unless told; made when missing): forward only, in one transaction behind a lock, refusing an edited or removed migration, recorded in `<schema>.referral_migration`.
+
+### `@sharadox/referral-web-library/referral-migration`
+
+- `REFERRAL_MIGRATION_TABLE: "referral_migration"`: The table that records which referral migrations a database has applied, in the referrals' schema.
+- `REFERRAL_TABLES: readonly ["referral_code", "referral_code_link", "referral_code_coupon", "referral_code_discount_percentage", "referral_code_discount_amount", "referral_code_ea…`: Every table the referral migrations make (besides the migration records).
+- `REFERRAL_OUTSIDE_REFERENCES: readonly ReferralOutsideReference[]`: The columns naming another library's things by id, without a foreign key, so this library depends on no other domain library: an application composing them (the platform's link migrations) adds the keys, each `RESTRICT`: a referrer can't go while they have codes or payouts, and a payout's document file is kept while the payout names it.
+- `createReferralMigrations(properties?: ReferralMigrationOptions): Migration[]`: referral-web-library's migrations, forward only, for `migrate` (or `migrateReferral`, which runs them in the right schema): the referral tables in `schema`, then earned commissions adjustable until paid out (`0002-commission-adjust`), (`platform` unless told) with the audit columns referencing `actorTable` (`account.application_account`), the actor setting being `<schema>.actor`.
+- `interface ReferralMigrationOptions`: Where referral-web-library's tables go, and whom their audit columns name.
+- `interface ReferralOutsideReference`: A column naming a thing of another library, which an application composing both may give a foreign key.
+
+### `@sharadox/referral-web-library/referral-operation`
+
+- `createReferralOperations(options: ReferralOptions): { referral-code-list; referral-code-read; referral-code-create; referral-code-update; referral-code-disable; referral-code-enable; referral-code-check; commission-list; … 10 more }`: The referral operations, each declared once for an application's operation registry (its API routes, server actions, OpenAPI and `llms.txt`): `referral-code-*` (list, read, create, update, disable, enable, check), `commission-*` (list, read, cancel), `commission-payout-*` (list, read, create, document-set, pay, delete) and `referrer-summary-read`.
+- `type ReferralOperationWay = "create" | "read" | "write" | "delete"`: The four ways of an Action in the account system.
+- `interface ReferralOperation`: One operation an API (and an agent) can call, declared once: its name (`<object>-<verb>`, served at `/api/<object>/<verb>`), the way of the Action it needs (the application picks the Action: `referral` for staff, a referrer's `own-referral`, scoped to their Parties), what it does, its input and output schemas, and what runs it with the parsed input.
+
+### `@sharadox/referral-web-library/referral-refusal`
+
+- `class ReferralRefusal extends Error`: What a referral function throws when it refuses: an expected answer for the caller (an API's 400 or 409, a screen's notification), never a crash.
+- `isReferralRefusal(error: unknown): error is ReferralRefusal`: Whether something thrown is a `ReferralRefusal`.
+- `type ReferralRefusalReason = "referral-code-missing" | "commission-missing" | "commission-payout-missing" | "code-invalid" | "code-taken" | "ways-invalid" | "value-invalid" | "amount-invali…`: Why a referral function refused (a reason key; words for it come from `REFERRAL_WORDS` or the application): - `referral-code-missing`, `commission-missing`, `commission-payout-missing`: no such thing; - `code-invalid`: not 4 to 20 letters and digits; `code-taken`: another code is the same (whatever the case); - `ways-invalid`: no way, or one that isn't; `value-invalid`: a percentage outside 0–100%, an amount below zero or in another currency; `amount-invalid`: a base that isn't whole cents of zero or more in the company's currency; `date-invalid`, `use-limit-invalid` (a whole number above zero), `reason-invalid`, `document-number-invalid`; - `referral-code-disabled`, `referral-code-expired`, `referral-code-used-up`: the code can't refer now; `referral-code-own`: the client is the code's referrer; `referral-code-way-refused`: the code doesn't allow the way it came (a code that can't be typed, or a link for a coupon-only code); - `commission-earned`: earned already (no more recomputing); `commission-canceled`; `commission-in-payout`: in a payout (delete the payout first); `commission-not-earned`: not yet earned; `commission-other-referrer`: a commission of another referrer; `commissions-invalid`: none, too many, or one twice; - `payout-kind-refused`: the company doesn't pay that way; `payout-paid`: paid already, so fixed; `payout-document-missing`: a cash payout needs the referrer's document before it is paid.
+
+### `@sharadox/referral-web-library/referral-remember`
+
+- `rememberReferralCode(code: string, options: ReferralRememberOptions): boolean`: Remembers, in the browser, a code that arrived by link, when the visitor allowed the cookie's consent category (consent-web-library's `hasConsent`): answers whether it did.
+- `readRememberedReferralCode(options?: Pick<ReferralCookieOptions, "name">): string | null`: The code remembered in the browser, or null.
+- `forgetReferralCode(options?: ReferralCookieOptions): void`: Forgets the code remembered in the browser (the visitor withdrew consent, or cleared the code).
+- `interface ReferralConsent`: Which consent the remembered code needs: the site's consent configuration and the category the cookie is in.
+- `interface ReferralRememberOptions extends ReferralCookieOptions`: How a code that arrived by link is remembered in the browser.
+
+### `@sharadox/referral-web-library/referral-tone`
+
+- `REFERRAL_CODE_TONE: Record<ReferralCodeState, StatusTone>`: Each code state's badge tone.
+- `COMMISSION_TONE: Record<CommissionState, StatusTone>`: Each commission state's badge tone.
+- `COMMISSION_PAYOUT_TONE: Record<CommissionPayoutState, StatusTone>`: Each payout state's badge tone.
+
+### `@sharadox/referral-web-library/referral-value`
+
+- `isPercentage(value: ReferralValue): value is { basisPoints: number }`: Whether a value is a percentage (else a fixed amount).
+- `checkReferralValue(value: ReferralValue, currency: string): ReferralValue`: A value checked: a percentage of 0 to 10,000 basis points (whole), or an amount of whole minor units, zero or more, in the company's currency.
+- `calculateReferralDiscount(discount: ReferralValue, total: Money): Money`: What the arriving client gets off a total (the work's total after its other discounts, as the client sees it): a percentage of it, rounded half up to the cent, or the fixed amount, never more than the total (it never goes below zero).
+- `calculateCommissionAmount(earning: ReferralValue, base: Money): Money`: What the referrer earns on one referral, from its base (the work's total after every discount, the referral's included, without tax): a percentage of it, rounded half up to the cent, or the fixed amount once, never more than the base.
+
+### `@sharadox/referral-web-library/referral-words`
+
+- `REFERRAL_WORDS: { common; way; codeState; commissionState; payoutState; code; commission; payout; … 3 more }`: Every word of the referral screens, in English and European Portuguese: Title Case for labels, buttons and headings (Portuguese with its small words in lowercase), sentences for the rest.
+- `REFERRAL_LOCALE_TAGS: Record<ReferralLocale, string>`: The language tags the screens format with (money, days, percentages).
+- `say(text: ReferralText, locale: ReferralLocale, values?: Record<string, string>): string`: A text in a language, its `{placeholders}` filled.
+- `explainReferralRefusal(refusal: ScreenRefusal, locale: ReferralLocale, words?: Readonly<Record<string, ReferralText>>): string`: The words of a refusal's reason (a referral function's, or the application's own when it passes `words`), or the reason itself when there are none.
+- `formatReferralValue(value: ReferralValue, locale: ReferralLocale): string`: A value in words: a percentage ("5%", "12,5%") or an amount ("25,00 €").
+- `discountWords(discount: ReferralValue, locale: ReferralLocale): string`: What a code gives the client, in words ("5% Off", "No Discount").
+- `earningWords(earning: ReferralValue, locale: ReferralLocale): string`: What a code earns its referrer, in words ("Earns 5%", "Earns Nothing").
+- `wayWords(way: ReferralWay, locale: ReferralLocale): string`: A way's words.
+- `stateWords(thing: "commission" | "code" | "payout", state: "pending" | "earned" | "in-payout" | "paid" | "canceled" | "unpaid" | "active" | "disabled" | "expired", locale: ReferralLocale): string`: A code state's, a commission state's or a payout state's words.
+- `formatDay(day: string, locale: ReferralLocale): string`: A day (`yyyy-mm-dd`) in words.
+- `dateFieldWords(locale: ReferralLocale): DateFieldWords`: A date field's words.
+- `numberFieldWords(locale: ReferralLocale): NumberFieldWords`: A number field's words.
+- `type ReferralLocale = "en" | "pt"`: The languages the referral screens speak.
+- `type ReferralText = Record<ReferralLocale, string>`: One text in every language of the screens.
+
+### `@sharadox/referral-web-library/referral-write`
+
+- `companyToday(options: Pick<ReferralOptions, "timeZone" | "now">): string`: Today in the company's time zone (`yyyy-mm-dd`), by the options' clock.
+- `checkBase(money: Money, options: Pick<ReferralOptions, "currency">): Money`: An amount of whole cents, zero or more, in the company's currency.
+- `checkDay(day: string): string`: A real calendar day as `yyyy-mm-dd`.
+- `checkText(text: string, maximum: number, reason: ReferralRefusalReason): string`: A text a person typed, trimmed, from 1 to `maximum` characters.
+- `announce(transaction: Kysely<ReferralDatabase>, options: ReferralOptions, event: ReferralEvent): Promise<void>`: Tells the application what happened, in the change's transaction.
+
+### `@sharadox/referral-web-library/referrer-summary-read`
+
+- `readReferrerSummary(database: Kysely<ReferralDatabase>, properties: { referrerPartyId: string }, options: Pick<ReferralOptions, "currency">): Promise<ReferrerSummary>`: A referrer's totals: pending, earned (not yet in a payout), in unpaid payouts, and paid (in cash or as credit, and what cash withheld).
+
+### `@sharadox/referral-web-library/section-frame`
+
+- `SectionFrame(properties: SectionFrameProperties): Element`: A section of cards: its heading and its actions on one line (wrapping on a narrow screen), then its cards, never inside a card of its own (a card holding cards squeezes them on a phone).
+- `interface SectionFrameProperties`
+
+### `@sharadox/referral-web-library/test-referral-configuration`
+
+- `TEST_REFERRAL_OPTIONS: ReferralOptions`: Referral options for tests: euros, Lisbon, a clock fixed at 5 January 2027 at 10:00 UTC, new codes allowing both ways with 5% off and 5% earned, both payout kinds, 23% withheld from cash, and no referral counted yet.
+
+### `@sharadox/referral-web-library/test-referral-database`
+
+- `createTestReferralDatabase(): Promise<TestReferralDatabase>`: A Postgres in memory (PGlite) with the referral tables migrated into `platform`, the connection looking there first, and a stand-in for the account system's `account.application_account` (an id): for this library's tests, and for any application's tests of referrals without the account system.
+- `interface TestReferralDatabase extends MemoryDatabase<ReferralDatabase>`: A migrated referral database in memory, with a stand-in for the account system's actor table.
+
+### `@sharadox/referral-web-library/your-referral-section`
+
+- `YourReferralSection(properties: YourReferralSectionProperties): Element`: Your Referrals, the referrer's own section: their active codes (each with a copy button when it may be typed, its link with a copy button when it may arrive by link, what it gives and what they earn, its last day), or Ask for a Code when they have none (shown when `onAsk` is given); then their totals: not yet earned, earned, being paid, paid and tax withheld.
+- `interface YourReferralSectionProperties`
